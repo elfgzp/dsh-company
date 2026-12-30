@@ -3,16 +3,18 @@ import { createRequire } from 'node:module'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
-const commandKeys = ['operationId', 'deviceId', 'runId', 'cardId', 'domain', 'sessionId', 'poolId', 'reservationId']
+const requestKeys = ['operationId', 'deviceId', 'runId', 'cardId', 'domain', 'sessionId', 'poolId']
+const commandKeys = [...requestKeys, 'reservationId']
 const routeKeys = ['quoteId', 'provider', 'modelId', 'poolId', 'deviceId']
 const named = value => typeof value === 'string' && !!value && value === value.trim() && !/[\u0000-\u001f\u007f]/.test(value)
 const positive = value => Number.isSafeInteger(value) && value > 0
 const exact = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
   Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj, key))
 
-function identity(command) {
-  if (!exact(command, [...commandKeys, 'epoch', 'version', 'validUntil', 'selection']) ||
-      !commandKeys.every(k => named(command[k]))) return null
+function identity(command, preflight = false) {
+  const keys = preflight ? requestKeys : commandKeys
+  if (!exact(command, [...keys, 'epoch', 'version', 'validUntil', 'selection']) ||
+      !keys.every(k => named(command[k]))) return null
   const { cardId, domain, sessionId, epoch, version, validUntil, selection } = command
   if (![epoch, version, validUntil].every(positive) || !exact(selection, [...routeKeys, 'windows']) ||
       !routeKeys.every(k => named(selection[k])) || command.poolId !== selection.quoteId ||
@@ -24,11 +26,14 @@ function identity(command) {
         !Number.isFinite(w.cost) || w.cost < 0 || windows.has(w.windowId)) return null
     windows.set(w.windowId, [w.unit, w.cost])
   }
-  const fingerprint = digest([commandKeys.map(k => command[k]), epoch, version, validUntil,
+  // Before a budget hold exists, only its id and the final fingerprint
+  // are unknown. SQL NULL cannot match either NOT NULL column. The actual
+  // claim always requires both and repeats the entire conflict check.
+  const fingerprint = preflight ? null : digest([commandKeys.map(k => command[k]), epoch, version, validUntil,
     routeKeys.map(k => selection[k]), [...windows]])
   return { card: digest(cardId), domain: digest(domain), room: digest(sessionId),
     operation: digest(command.operationId), epoch, version,
-    run: digest(command.runId), reservation: digest(command.reservationId),
+    run: digest(command.runId), reservation: preflight ? null : digest(command.reservationId),
     fingerprint }
 }
 
@@ -61,10 +66,10 @@ export function openReceiver(path, { now = Date.now } = {}) {
     WHERE NOT EXISTS (${conflict}) ON CONFLICT DO NOTHING`)
   const release = db.prepare('UPDATE receiver SET released=1 WHERE fingerprint=? AND message=? AND released=0')
   let closed = false
-  function attempt(command, effect, fresh = true) {
+  function attempt(command, effect, { fresh = true, preflight = false } = {}) {
     if (closed) return false
     try {
-      const record = identity(command)
+      const record = identity(command, preflight)
       if (!record) return false
       if (fresh) {
         const at = now()
@@ -77,6 +82,9 @@ export function openReceiver(path, { now = Date.now } = {}) {
     }
   }
   return Object.freeze({
+    canReserve(request) {
+      return attempt(request, record => !seen.get(record), { preflight: true })
+    },
     canClaim(command) {
       return attempt(command, record => !seen.get(record))
     },
@@ -86,7 +94,7 @@ export function openReceiver(path, { now = Date.now } = {}) {
     },
     release(command, messageId, proof) {
       return named(messageId) && proof?.writerStopped === true && proof.reconciled === true &&
-        attempt(command, record => release.run(record.fingerprint, digest(messageId)).changes === 1, false)
+        attempt(command, record => release.run(record.fingerprint, digest(messageId)).changes === 1, { fresh: false })
     },
     close() {
       if (!closed) db.close()
