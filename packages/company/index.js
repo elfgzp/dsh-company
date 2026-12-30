@@ -114,7 +114,7 @@ export function openCompany(path, definition, adapters = {}) {
 export function openTransferQueue({ read, inspect, publish, prepare=()=>{}, attempt, now=Date.now }) {
   if (![read,inspect,publish,prepare,attempt,now].every(f=>typeof f==='function'))
     throw new TypeError('Incomplete transfer adapter')
-  let closed=false, running, dirty=false, published=[]
+  let closed=false, running, dirty=false, published=[], inspected
   const hold=()=>({status:'hold'})
   const key=s=>typeof s==='string' && s.length>0 && s.length<=240 && s.trim()===s
   function readLive() {
@@ -163,6 +163,7 @@ export function openTransferQueue({ read, inspect, publish, prepare=()=>{}, atte
   async function pass() {
     const transfers=readLive()
     const entries=snapshot(transfers)
+    inspected=entries.length?{transfers,entries}:null
     update(entries)
     if(closed||!entries.length)return hold()
     try{await prepare()}catch{return hold()}
@@ -195,6 +196,15 @@ export function openTransferQueue({ read, inspect, publish, prepare=()=>{}, atte
   return Object.freeze({
     wake,
     tickets:()=>snapshot().map(e=>e.ticket),
-    close(){if(!closed){closed=true;update([])}}
+    // Read-only position hints for the last inspected batch. Never use
+    // these for admission or budgeting. A source change hides every hint
+    // until another pass, without inspecting the whole batch per ticket.
+    nominations(){
+      const last=inspected
+      if(!last||closed||!isDeepStrictEqual(last.transfers,readLive())||inspected!==last)return []
+      const at=now()
+      return last.entries.filter(e=>e.row.validUntil>at).map(e=>({...e.ticket}))
+    },
+    close(){if(!closed){closed=true;inspected=null;update([])}}
   })
 }

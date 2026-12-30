@@ -245,3 +245,99 @@ test('new urgent versions bypass a past round but busy and ambiguous inputs stil
  await f.desk.refresh()
  assert.equal(f.desk.candidates()[0].version,2)
 })
+
+test('a verified handoff wakes the original seat before a review delay expires, once per version',async t=>{
+ const f=fixture(t)
+ const wait=async()=>{
+   const [pick]=f.desk.candidates()
+   assert.equal(f.desk.defer(pick,Date.now()+120000,true),true)
+   await f.desk.refresh()
+   assert.equal(f.desk.candidates().length,0)
+   return pick
+ }
+ await f.desk.refresh()
+ const baseline=await wait()
+ for(const handoffVersion of [null,0,one.version,'2',Infinity]){
+   f.rows=[{...one,handoffVersion}]
+   await f.desk.refresh()
+   assert.equal(f.desk.candidates().length,0)
+ }
+ f.rows=[{...one,handoffVersion:2}]
+ f.update()
+ await f.desk.refresh()
+ const [approved]=f.desk.candidates()
+ assert.equal(approved?.id,one.id)
+ assert.equal(approved.version,one.version)
+ assert.equal(approved.sessionId,baseline.sessionId)
+ assert.equal(await f.desk.verify(baseline),false)
+ await wait()
+ f.rows=[{...one,handoffVersion:2,gap:'missingQuote',updatedAt:Date.now()}]
+ f.update()
+ await f.desk.refresh()
+ assert.equal(f.desk.candidates().length,0)
+ f.rows=[{...one,handoffVersion:3}]
+ f.update()
+ await f.desk.refresh()
+ assert.equal(f.desk.candidates()[0].handoffVersion,3)
+ assert.equal(f.desk.defer(approved,Date.now()+120000),false)
+ f.rows=[one]
+ f.update()
+ await f.desk.refresh()
+ assert.deepEqual(f.desk.candidates(),[baseline])
+})
+test('within a priority tier pick the signed handoff before an unsigned review, never ahead of higher priority',async t=>{
+ const f=fixture(t)
+ f.rows=[one,{...one,id:'z',handoffVersion:2},{...one,id:'high',priority:20}]
+ await f.desk.refresh()
+ assert.equal(f.desk.candidates()[0].id,'high')
+ f.rows.pop()
+ f.update()
+ await f.desk.refresh()
+ assert.equal(f.desk.candidates()[0].id,'z')
+})
+
+test('registration checks only carried bindings without opening a workspace or revealing another target',t=>{
+ const f=fixture(t)
+ const input={deviceId:'machine',project:'design',role:'triage',workspaceId:'work',sessionId:'session'}
+ const seat={...slot,sessionId:'session',allowCreate:false}
+ f.bindings=[seat]
+ assert.equal(f.desk.registered(input),true)
+ for(const key of Object.keys(input))assert.equal(f.desk.registered({...input,[key]:'other'}),false)
+ for(const bindings of [[],[seat,seat],[{...seat,allowCreate:true}],[slot],[{...seat,sessionId:''}]]){
+  f.bindings=bindings
+  assert.equal(f.desk.registered(input),false)
+ }
+ assert.equal(f.reads.length,0)
+ f.bindings=[seat]
+ f.desk.close()
+ assert.equal(f.desk.registered(input),false)
+})
+
+test('bounded parallel inspection keeps priority order and never overlaps enrollment',async t=>{
+ const f=fixture(t)
+ f.rows=Array.from({length:9},(_,i)=>({...one,id:'task'+i,project:'p'+i,priority:90-i}))
+ f.bindings=f.rows.map(({project},i)=>({...slot,project,workspaceId:'w'+i,allowCreate:i===4}))
+ let active=0,peak=0,creation=0
+ f.before=async()=>{
+   active++
+   if(f.reads.at(-1).allowCreate)creation=active
+   peak=Math.max(peak,active)
+   await new Promise(done=>setImmediate(done))
+   active--
+ }
+ await f.desk.refresh()
+ assert.equal(peak,4)
+ assert.equal(creation,1)
+ assert.deepEqual(f.desk.candidates().map(c=>c.id),f.rows.map(c=>c.id))
+ const total=f.reads.length
+ const [pick]=f.desk.candidates()
+ assert(await f.desk.refresh({individual:true}))
+ assert.deepEqual(await f.desk.offer(pick,{individual:true}),pick)
+ assert.equal(await f.desk.offer({...pick,id:'other'},{individual:true}),null)
+ assert.equal(f.reads.length,total)
+ f.mode='busy'
+ assert.equal(await f.desk.verify(pick),false)
+ assert.equal(f.reads.length,total+1)
+ f.rows[0].version++
+ assert.equal(await f.desk.offer(pick,{individual:true}),null)
+})

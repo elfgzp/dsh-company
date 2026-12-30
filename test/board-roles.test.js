@@ -110,3 +110,16 @@ test('a current card, a waiting position and an unverified command remain distin
  assert.match(positions([{...card,reviewSessionState:'waiting'}]),/按优先级轮候/)
  assert.doesNotMatch(positions([{...card,reviewRole:'<img src=x>',project:'</button>',reviewSessionState:'secret'}]),/<img |secret/)
 })
+
+test('pending handoffs show the nominated role without counting a start or asking for a second permit',()=>{
+ const {row,detail,html}=render({handoffPending:true,reviewRole:'Engineer'})
+ assert.match(row,/待签收 · Engineer/)
+ assert.match(detail,/候选执行岗<\/dt><dd>Engineer/)
+ assert.match(detail,/空闲，待签收/)
+ assert.doesNotMatch(detail,/待核许可|执行岗<\/dt><dd>待核实|打开当前会话/)
+ assert.match(html,/执行中<\/span><strong>0<\/strong>/)
+ for(const patch of [{paused:true},{active:true},{needsOwner:true},{status:'review'},{status:'pending'}]){
+   const view=render({...patch,handoffPending:true})
+   assert.doesNotMatch(view.row+view.detail,/待签收/)
+ }
+})

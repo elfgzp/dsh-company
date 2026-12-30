@@ -88,3 +88,33 @@ test('one resource read for the entire pass, no stale pass after asynchronous me
   assert.equal(f.sent.length,70)
   q.close()
 })
+
+test('desk nominations require an inspected and unchanged batch, without repeating admission on every view',async t=>{
+ const {q,f}=fixture(t)
+ let reads=0
+ f.blocked.has=()=>{reads++;return false}
+ assert.deepEqual(q.nominations(),[])
+ await q.wake()
+ const [head]=q.nominations()
+ assert.deepEqual(head,{id:'main',version:2,status:'todo',project:'project',role:'review'})
+ head.id='modified'
+ for(let i=0;i<50;i++)assert.equal(q.nominations()[0].id,'main')
+ assert.equal(reads,2)
+ f.high.card.sessionId='changed'
+ assert.deepEqual(q.nominations(),[])
+ await q.wake()
+ assert.equal(q.nominations().length,2)
+ f.current.transfers.shift()
+ assert.deepEqual(q.nominations(),[])
+ await q.wake()
+ assert.equal(q.nominations().length,1)
+ f.time=60
+ assert.deepEqual(q.nominations(),[])
+ f.time=10
+ f.high.validUntil=21
+ await q.wake()
+ f.time=21
+ assert.deepEqual(q.nominations(),[])
+ q.close()
+ assert.deepEqual(q.nominations(),[])
+})

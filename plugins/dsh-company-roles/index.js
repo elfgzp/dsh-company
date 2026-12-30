@@ -278,6 +278,7 @@ function carriedDesk(resources,slots,bindings,release,ctx,dir){
       onUpdate:fn=>resources.onUpdate(fn)
     },
     slots:{
+      carried:true,
       async resolve({project,role,workspaceId,sessionId}){
         const lookup=()=>bindings().find(r=>r.project===project&&r.role===role&&r.workspaceId===workspaceId)
         const before=lookup()
@@ -341,11 +342,12 @@ export function apply(ctx){
       snapshot(){return desk?.snapshot()??[]},
       // The desk always checks the current bindings before returning candidates.
       candidates:()=>desk?.candidates()??[],
+      registered:input=>carrying&&desk?.registered(input)===true,
       verify:async input=>await desk?.verify(input)??false,
       defer:(offer,retryAt,rotate)=>desk?.defer(offer,retryAt,rotate)??false,
-      refresh:async()=>await ready()?.refresh()??false,
+      refresh:async options=>await ready()?.refresh(options)??false,
       probe:async(project,role)=>await ready()?.probe(project,role)??'offline',
-      offer:async item=>await ready()?.offer(item)??null,
+      offer:async(item,options)=>await ready()?.offer(item,options)??null,
       onUpdate(fn){listeners.add(fn);return ()=>listeners.delete(fn)}
     })
     function wake(){

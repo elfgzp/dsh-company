@@ -2,8 +2,10 @@
 // messaging, dispatch or authority adapter. An offer is never a grant.
 const text=s=>typeof s==='string'&&s.trim()===s&&s.length>0&&s.length<=160&&!/[\u0000-\u001f]/.test(s)
 const key=(project,role)=>JSON.stringify([project,role])
-const stage=({project,id,version,status,role,release})=>JSON.stringify([project,id,version,status,role,release])
-const compare=(a,b)=>b.priority-a.priority||a.id.localeCompare(b.id)
+// A verified successor is still only a nomination. It must not inherit a
+// delay from the prior review, or let that review defer a newer proposal.
+const stage=({project,id,version,status,role,release,handoffVersion})=>JSON.stringify([project,id,version,status,role,release,handoffVersion])
+const compare=(a,b)=>b.priority-a.priority||Number(!!b.handoffVersion)-Number(!!a.handoffVersion)||a.id.localeCompare(b.id)
 function exact(offer,expected){
   return !!offer&&Object.getPrototypeOf(offer)===Object.prototype&&
     Reflect.ownKeys(offer).length===Object.keys(expected).length&&Object.entries(expected).every(([k,v])=>{
@@ -29,7 +31,10 @@ function group(source,bindings){
       const spec=matches.length===1?structuredClone(matches[0]):null
       groups.set(k,{project,role,spec,state:matches.length?'conflict':'unbound',items:[]})
     }
-    groups.get(k).items.push({release,id,project,role,status,priority,version,gap:row.gap,continuation:row.continuation})
+    const {handoffVersion}=row
+    const successor=Number.isSafeInteger(handoffVersion)&&handoffVersion>version&&
+      (status==='todo'||status==='blocked'&&row.continuation===true)?{handoffVersion}:{}
+    groups.get(k).items.push({release,id,project,role,status,priority,version,...successor,gap:row.gap,continuation:row.continuation})
   }
   for(const g of groups.values())g.items.sort(compare)
   return [...groups.values()].sort((a,b)=>compare(a.items[0],b.items[0]))
@@ -88,16 +93,25 @@ export function openDesk({resources,slots,deviceId,bindings}){
       if(!first&&g.items.every(item=>reviewed.has(stage(item))))finished.push(...g.items)
       return {...g,first:first??g.items.find(due)}
     }).sort((a,b)=>a.first&&b.first?compare(a.first,b.first):Number(!!b.first)-Number(!!a.first))
-    for(const {project,role,spec,state,items,first} of ordered){
+    // Probe independent, previously registered seats in small batches.
+    // Allocation and explicit enrollment must remain strictly serial.
+    const passive=({spec})=>!spec||spec.allowCreate===false&&(!spec.sessionId||slots.carried===true)
+    async function probe({spec,state}){
+      if(!spec)return {state}
+      try{return await slots.resolve(spec)}catch{return {state:'uncertain'}}
+    }
+    for(let i=0;i<ordered.length;){
       if(closed||invalid||rescan)return false
-      let slot={state}
-      if(spec){
-        try{slot=await slots.resolve(spec)}catch{slot={state:'uncertain'}}
-      }
-      next.push({project,role,state:slot.state,count:items.length,head:first?.id??null})
-      if(first&&slot.state==='idle'&&text(slot.sessionId)&&text(spec?.workspaceId)){
-        const {release,id,status,version}=first
-        offers.push({release,id,version,status,project,role,deviceId,workspaceId:spec.workspaceId,sessionId:slot.sessionId})
+      const group=[ordered[i++]]
+      if(passive(group[0]))while(i<ordered.length&&group.length<4&&passive(ordered[i]))group.push(ordered[i++])
+      const results=await Promise.all(group.map(probe))
+      for(const [index,{project,role,spec,items,first}] of group.entries()){
+        const slot=results[index]
+        next.push({project,role,state:slot.state,count:items.length,head:first?.id??null})
+        if(first&&slot.state==='idle'&&text(slot.sessionId)&&text(spec?.workspaceId)){
+          const {release,id,status,version,handoffVersion}=first
+          offers.push({release,id,version,...(handoffVersion?{handoffVersion}:{}),status,project,role,deviceId,workspaceId:spec.workspaceId,sessionId:slot.sessionId})
+        }
       }
     }
     if(closed||invalid||rescan||revision!==JSON.stringify(read()))return false
@@ -118,8 +132,12 @@ export function openDesk({resources,slots,deviceId,bindings}){
     last=state
     for(const fn of listeners)try{Promise.resolve(fn()).catch(()=>{})}catch{}
   }
-  function refresh(){
+  function refresh(options){
     if(closed)return Promise.resolve(false)
+    // Reviewers will verify each position against the host independently.
+    // A current, non-empty index needs no second device-wide probe. A change
+    // to any binding or subscription invalidates it before the next read.
+    if(options?.individual===true&&ready.length&&current())return Promise.resolve(true)
     if(!pending)pending=Promise.resolve().then(async()=>{
       for(let i=0;i<2&&!closed;i++){
         invalid=false
@@ -147,10 +165,26 @@ export function openDesk({resources,slots,deviceId,bindings}){
   const off=resources.onUpdate(changed)
   return Object.freeze({
     version:1,refresh,changed,defer,
+    // A signed proposal can only point at a unique seat carried by this
+    // installation. Registration says nothing about idleness or authority.
+    registered(input){
+      try{
+        if(closed||input?.deviceId!==deviceId||!['project','role','workspaceId','sessionId'].every(k=>text(input[k])))return false
+        const seats=bindings().filter(b=>b.project===input.project&&b.role===input.role)
+        return seats.length===1&&seats[0].allowCreate===false&&
+          seats[0].workspaceId===input.workspaceId&&seats[0].sessionId===input.sessionId&&!closed
+      }catch{return false}
+    },
     verify,candidates:()=>current()?structuredClone(ready):[],
     snapshot:()=>closed?[]:structuredClone(report),
     onUpdate(fn){listeners.add(fn);return ()=>listeners.delete(fn)},
-    async offer({id,version,project,status}){
+    async offer(input,options){
+      const {id,version,project,status}=input
+      if(options?.individual===true){
+        if(!current())return null
+        const hit=ready.find(x=>exact(input,x))
+        return hit?{...hit}:null
+      }
       if(!await refresh()||closed||invalid)return null
       const hit=ready.find(x=>x.id===id&&x.version===version&&x.project===project&&x.status===status)
       return hit?{...hit}:null

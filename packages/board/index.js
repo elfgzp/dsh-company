@@ -82,10 +82,13 @@ function reviewInfo(card, state) {
   if (!['pending','todo','blocked','review'].includes(state) ||
       typeof card.reviewRole !== 'string' || !card.reviewRole.trim()) return null
   const status = card.reviewSessionState
-  const label = typeof status === 'string' && Object.hasOwn(reviewStates,status) ? reviewStates[status] : '待核实'
+  const pending = card.handoffPending === true && (state === 'todo' || state === 'blocked') &&
+    !card.active && !card.needsOwner && !card.paused && !card.busy
+  const label = pending && status === 'idle' ? '空闲，待签收' :
+    typeof status === 'string' && Object.hasOwn(reviewStates,status) ? reviewStates[status] : '待核实'
   const canOpen = card.sessionLink == null && card.sessionId == null &&
     !card.active && !card.busy && !card.paused && (status === 'idle' || status === 'waiting')
-  return {role:text(card.reviewRole.trim()), label, link:canOpen ? card.reviewLink : null}
+  return {role:text(card.reviewRole.trim()), label, pending, link:canOpen ? card.reviewLink : null}
 }
 
 function machine(link) {
@@ -147,7 +150,7 @@ function positionIndex(items, snapshot) {
 }
 
 function taskRow({card, state, index, project, priority, review, position}) {
-  const role = text(card.role,review ? '跟进 · '+review.role : '岗位未知')
+  const role = review?.pending ? '待签收 · '+review.role : text(card.role,review ? '跟进 · '+review.role : '岗位未知')
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
     ${position == null ? '' : 'data-post="'+position+'" '}data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
@@ -189,7 +192,8 @@ function details({card,state,events,index,checkedAt,priority,review}) {
     ${sessionAction(card,state,review)}
     ${fields([
       ['负责人',text(card.owner)],
-      ...(review ? [['执行岗',text(card.role,'待核实')],['跟进岗',review.role],['岗位固定会话',review.label]] : []),
+      ...(review?.pending ? [['候选执行岗',review.role],['岗位固定会话',review.label]] :
+        review ? [['执行岗',text(card.role,'待核实')],['跟进岗',review.role],['岗位固定会话',review.label]] : []),
       ...(machine(card.sessionLink) ? [] : [[review ? '执行会话' : '关联会话',has(card.sessionId) ? text(card.sessionId)+' · 设备未核实' : '暂无已核实的会话']]),
       ['派生自',text(card.parent)],['流程模板',text(card.template)]
     ])}
