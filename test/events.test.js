@@ -127,3 +127,16 @@ test('bounds displayed history without losing replay protection', t => {
   assert.equal(db.ingest(event(1, { priority: 1 }), 13), 'duplicate')
   assert.throws(() => db.ingest(event(1, { priority: 2 }, 'late'), 14), /conflict/)
 })
+
+test('preserves explicit session scope across read-only snapshots and rejects conflicting bindings',t=>{
+  const db=openInbox(':memory:')
+  t.after(()=>db.close())
+  const binding={sessionId:'same',deviceId:'peer-a',workspaceId:'desk'}
+  db.ingest(event(1,binding),1)
+  const [row]=db.snapshot()
+  assert.equal(row.deviceId,binding.deviceId)
+  assert.equal(row.workspaceId,binding.workspaceId)
+  assert.throws(()=>db.ingest(event(1,{...binding,deviceId:'peer-b'}),2),/conflict/)
+  db.ingest(event(2,{...binding,workspaceId:undefined}),3)
+  assert.equal(db.snapshot()[0].deviceId,undefined)
+})

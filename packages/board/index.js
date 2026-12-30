@@ -68,27 +68,54 @@ function stageBadge(card, state) {
   return badge(label + ' · 已暂停','paused')
 }
 
+function machine(card) {
+  const link = card.sessionLink
+  if (typeof link?.ref !== 'string' || !/^[a-f0-9]{32}$/.test(link.ref) ||
+      typeof link.label !== 'string' || !link.label.trim()) return ''
+  return `<span class="machine">${icon('device')}${text(link.label)}</span>`
+}
+
+function sessionAction(card, state) {
+  const device = machine(card)
+  if (!device) return ''
+  const label = state === 'running' ? '打开当前会话' : '查看原会话'
+  return `<div class="session">
+    <div class="line">${device}
+      <button type="button" class="open-session" data-session-ref="${card.sessionLink.ref}">${label}${icon('next')}</button>
+    </div>
+    <p class="muted" role="status" data-jump-status>仅定位已有会话，不会派发任务</p>
+  </div>`
+}
+
 function taskRow({card, state, index, project, priority}) {
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
     data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
     <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${text(card.role,'岗位未知')}</span>
-      ${priority ? `<b>${priority}</b>` : ''}<code>${text(card.id,'')}</code></span>
+      ${priority ? `<b>${priority}</b>` : ''}${machine(card)}<code>${text(card.id,'')}</code></span>
   </button>`
+}
+
+function eventLabel(type) {
+  if (type === 'in_progress') return states.running
+  return typeof type === 'string' && Object.hasOwn(states,type) ? states[type] : text(type,'类型未知')
 }
 
 function eventRow({card,index,event}) {
   return `<button type="button" class="row event" data-index="${index}" aria-pressed="false">
-    <span class="line"><b>${text(event.type,'类型未知')}</b>${stamp(event.at)}</span>
+    <span class="line"><b>${eventLabel(event.type)}</b>${stamp(event.at)}</span>
     <span class="title">${text(card.title,'未提供标题')}</span>
     <span class="decision">${text(event.decision,'未提供结论')}</span>
   </button>`
 }
 
 function details({card,state,events,index,checkedAt,priority}) {
-  const trace = events.map(event => `<li><div class="line"><b>${text(event.type,'类型未知')}</b>${stamp(event.at)}</div>
+  const trace = events.map(event => `<li><div class="line"><b>${eventLabel(event.type)}</b>${stamp(event.at)}</div>
     <div class="note">${text(event.decision,'未提供结论')}</div></li>`).join('')
-  const reason = state === 'blocked' ? '阻塞原因' : '当前原因'
+  const reason = card.paused === true ? '暂停原因' : ({
+    running:'当前进度', blocked:'阻塞原因', review:'验收内容', done:'完成结果',
+    canceled:'取消原因', unverified:'核实原因', todo:'待办说明', pending:'分配说明'
+  })[state] || '当前情况'
   return `<article data-index="${index}" hidden>
     <div class="line">${stageBadge(card,state)}<code>${text(card.id,'未提供卡号')}</code></div>
     <h2>${text(card.title,'未提供标题')}</h2>
@@ -99,8 +126,10 @@ function details({card,state,events,index,checkedAt,priority}) {
       <h3>下一步</h3><div class="note">${card.paused === true ? '等待明确恢复后再核对' : text(card.next)}</div>
       ${card.paused !== true && valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
     </div>
+    ${sessionAction(card,state)}
     ${fields([
-      ['负责人',text(card.owner)],['关联会话',text(card.sessionId)],
+      ['负责人',text(card.owner)],
+      ...(machine(card) ? [] : [['关联会话',has(card.sessionId) ? text(card.sessionId)+' · 设备未核实' : '暂无已核实的会话']]),
       ['派生自',text(card.parent)],['流程模板',text(card.template)]
     ])}
     <h3 class="section">回调记录 <span>${events.length}</span></h3>
@@ -316,7 +345,7 @@ export function renderBoard(snapshot = {}) {
       <div class="line"><h2><span id="heading">任务列表</span> <span id="count" aria-live="polite">${items.length}</span></h2>
         <button id="clear" type="button" disabled>清除筛选</button></div>
       <div class="filters">
-        <label>${icon('search')}<input type="search" id="query" placeholder="搜索标题、卡号或负责人" aria-label="搜索"></label>
+        <label>${icon('search')}<input type="search" id="query" placeholder="搜索标题、卡号、负责人或设备" aria-label="搜索"></label>
         <select id="project" aria-label="按项目筛选"><option value="">全部项目</option>${Array.from(projects,([name,id])=>`<option value="${id}">${text(name,'项目未知')}</option>`).join('')}</select>
         <select id="status" aria-label="按状态筛选"><option value="all">全部状态</option>${items.some(i => i.card.paused === true) ? '<option value="paused">已暂停</option>' : ''}${Object.entries(states).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
       </div></div>
@@ -350,6 +379,61 @@ const compact = window.matchMedia('(max-width: 860px)')
 const sheet = el('sheet')
 let view = 'board'
 let current = null
+let jumping
+function finishJump(message) {
+  if (!jumping) return
+  clearTimeout(jumping.timeout)
+  jumping.status.textContent = message || '仅定位已有会话，不会派发任务'
+  jumping.status.classList.toggle('warning', !!message)
+  jumping.button.firstChild.nodeValue = jumping.label
+  jumping.button.removeAttribute('aria-busy')
+  jumping = null
+}
+function cancelJump() {
+  if (!jumping) return
+  parent.postMessage({type:'company:cancel',ref:jumping.ref},'*')
+  finishJump()
+}
+window.addEventListener('message', event => {
+  if (event.source !== parent || parent === window) return
+  const data = event.data
+  if (data?.type === 'company:theme' && ['light','dark'].includes(data.theme)) {
+    document.documentElement.dataset.theme = data.theme
+  }
+  if (jumping && data?.type === 'company:result' && data.ref === jumping.ref) {
+    finishJump(data.message)
+  } else if (data?.type === 'company:result' && data.message && current) {
+    const action = details[current.dataset.index].querySelector('.open-session')
+    if (action?.dataset.sessionRef === data.ref) {
+      const status = action.closest('.session').querySelector('[data-jump-status]')
+      status.classList.add('warning')
+      status.textContent = data.message
+    }
+  }
+})
+for (const button of document.querySelectorAll('.open-session')) {
+  button.addEventListener('click', event => {
+    if (!event.isTrusted) return
+    if (jumping) { if (button === jumping.button) cancelJump(); return }
+    const status = button.closest('.session').querySelector('[data-jump-status]')
+    if (parent === window) {
+      status.textContent = '请从 DSH 的一人公司看板打开会话'
+      return
+    }
+    const ref = button.dataset.sessionRef
+    const label = button.firstChild.nodeValue
+    button.firstChild.nodeValue = '取消打开'
+    button.setAttribute('aria-busy','true')
+    status.classList.remove('warning')
+    status.textContent = '正在核对设备、工作区和会话…'
+    jumping = {button,ref,status,label,timeout:setTimeout(() => {
+      cancelJump()
+      status.textContent = '连接超时，请检查设备后重试'
+      status.classList.add('warning')
+    },90000)}
+    parent.postMessage({type:'company:session',ref},'*')
+  })
+}
 
 const format = new Intl.DateTimeFormat('zh-CN', {
   year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
@@ -359,6 +443,7 @@ for (const time of document.querySelectorAll('time')) {
 }
 const terms = details.map(d => d.textContent.toLowerCase())
 function select(row, open = false) {
+  if (row !== current) cancelJump()
   current?.setAttribute('aria-pressed','false')
   if (current) details[current.dataset.index].hidden = true
   current = row
@@ -408,6 +493,7 @@ function resetFilters() {
 }
 for (const tab of tabs) tab.addEventListener('click', () => {
   if (tab.dataset.view === view) return
+  cancelJump()
   view = tab.dataset.view
   for (const button of tabs) button.setAttribute('aria-pressed',tab === button)
   el('metrics').hidden = view !== 'board'
@@ -425,7 +511,7 @@ project.addEventListener('change',refresh)
 statusFilter.addEventListener('change',refresh)
 el('clear').addEventListener('click',resetFilters)
 el('close').addEventListener('click',() => sheet.close())
-sheet.addEventListener('close',() => el('aside').append(el('detail')))
+sheet.addEventListener('close',() => {cancelJump();el('aside').append(el('detail'))})
 compact.addEventListener('change',() => { if (sheet.open && !compact.matches) sheet.close() })
 refresh()
 `
@@ -609,4 +695,55 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
   .native-line{column-gap:6px}
   #metrics button{padding-inline:6px}
 }
+/* DSH wins over the OS. Standalone boards follow system changes live. */
+:root{--action-ink:#fff}
+@supports (color:light-dark(white,black)){
+  :root{
+    color-scheme:light;
+    --ink:light-dark(#162c38,#e6eef4);--muted:light-dark(#536772,#a7bac8);
+    --paper:light-dark(#fff,#18232d);--wash:light-dark(#f3f6f7,#101820);
+    --line:light-dark(#dfe7ea,#31424f);--field:light-dark(#afbec5,#526978);
+    --mint:light-dark(#006753,#66e1bd);--action-ink:light-dark(#fff,#082b24);
+    --tint:light-dark(#e8f7f1,#183e38);--hover:light-dark(#f4faf8,#20323c);
+    --selected:light-dark(#edf9f4,#1b3836);
+  }
+  @media(prefers-color-scheme:dark){:root{color-scheme:dark}}
+  :root[data-theme=light]{color-scheme:light}
+  :root[data-theme=dark]{color-scheme:dark}
+  .running{--tone:light-dark(#00705a,#78e7bf);--bg:light-dark(#e6f7ef,#163f36)}
+  .paused{--tone:light-dark(#536372,#c2cdda);--bg:light-dark(#edf1f5,#303e4e)}
+  .blocked{--tone:light-dark(#a14a17,#ffb581);--bg:light-dark(#fff1e4,#4a2e22)}
+  .review{--tone:light-dark(#4a53a1,#bbc1ff);--bg:light-dark(#eeefff,#303557)}
+  .unverified{--tone:light-dark(#885012,#f7d57a);--bg:light-dark(#fff7d7,#443920)}
+  .done{--tone:light-dark(#356879,#98d4ee);--bg:light-dark(#edf4f8,#213c4a)}
+  .mark{color:var(--action-ink)}
+  input,select{border-color:var(--field)}
+  input::placeholder{color:var(--muted);opacity:1}
+  button:focus-visible,input:focus-visible,select:focus-visible{outline-color:var(--mint)}
+  li:not(:last-child){border-color:light-dark(#c9deda,#3b5d5c)}
+  #sheet::backdrop{background:light-dark(#0f233c66,#02070dc2)}
+  @media(hover:hover){
+    .row:hover,#metrics button:hover{background-color:var(--hover)}
+    nav button:hover,#close:hover{color:var(--mint)}
+    input:hover,select:hover{border-color:var(--mint)}
+  }
+  #metrics button{border-top-color:var(--line);border-top-width:1px;padding-top:18px}
+  @media(max-width:620px){#metrics button{padding-top:10px}}
+  #metrics button[aria-pressed=true]{background-color:var(--selected)}
+  @media(min-width:861px){.row[aria-pressed=true]{background-color:var(--selected)}}
+}
+
+.machine,.open-session{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.machine svg{width:15px;height:15px}
+.session{margin:0 0 18px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.session .line{flex-wrap:wrap}
+.session .machine{font-weight:650}
+.session p{margin-top:6px;font-size:12px}
+.open-session{flex-shrink:0;justify-content:center;min-height:38px;padding:6px 12px;border-radius:9px;font-weight:600;font-size:13px;background:var(--mint);color:var(--action-ink)}
+.session .warning{color:#a14a17;color:light-dark(#a14a17,#ffb581);font-weight:600}
+.open-session:focus-visible{outline-offset:3px}
+.open-session:hover{filter:brightness(1.1)}
+.open-session[aria-busy=true]{color:var(--mint);background:var(--tint)}
+.open-session svg{width:15px}
+@media(max-width:620px){.open-session{min-height:44px}}
 `

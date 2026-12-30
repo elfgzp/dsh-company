@@ -39,6 +39,11 @@ function project(input) {
   if (!key(card.id) || !['pending','todo','in_progress','blocked','review','done','canceled'].includes(card.status) ||
       !flag(card.active) || !flag(card.needsOwner) || flags.some(k => k in card && !flag(card[k])))
     throw new TypeError('invalid card')
+  // Keep an explicit navigation scope separate from candidate dispatch routes.
+  if (key(card.sessionId) && key(input.deviceId) && key(input.workspaceId)) {
+    card.deviceId = input.deviceId
+    card.workspaceId = input.workspaceId
+  }
   if (card.retryAt !== null) time(card.retryAt)
   if (input.requirements != null) {
     const { capabilities } = input.requirements
