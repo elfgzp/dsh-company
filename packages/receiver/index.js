@@ -37,6 +37,22 @@ function identity(command, preflight = false) {
     fingerprint }
 }
 
+// Query a separately opened ledger without performing schema writes. Expiry
+// does not erase an outstanding claim. The caller must check authority,
+// time, session events and the actual stop independently.
+export function receiverClaimed(db, command, messageId) {
+  try {
+    const record = identity(command)
+    if (!record || !named(messageId)) return false
+    return !!db.prepare(`SELECT 1 FROM receiver WHERE released=0
+      AND fingerprint=:fingerprint AND message=:message AND card=:card AND domain=:domain
+      AND room=:room AND operation=:operation AND epoch=:epoch AND version=:version
+      AND run=:run AND reservation=:reservation`).get({ ...record, message: digest(messageId) })
+  } catch {
+    return false
+  }
+}
+
 // A local fence for trusted issuers, not a grant of authority. A crash after
 // claiming is ambiguous: keep the fence until explicit stop and reconciliation.
 export function openReceiver(path, { now = Date.now } = {}) {

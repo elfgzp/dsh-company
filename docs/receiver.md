@@ -24,3 +24,9 @@ const ledger = openReceiver(privateDbPath)
 ### 复测
 
 `node --test test/receiver.test.js test/session-receipts.test.js` 覆盖并发连接、重开数据库、过期占用、旧版重放、核销错配、延迟挂接和实时游标核验。测试使用临时文件和内存，不接入实际模型。
+
+## 独立读取尚未释放的占用
+
+核销方用单独的只读 SQLite 连接调用 `receiverClaimed(db, command, messageId)`。函数复用签收端的字段校验和指纹规则，逐项核对卡片、写入范围、会话、操作、轮次、版本、运行、预占和消息。查询异常、同一消息配错命令或已释放都返回 false。查询不会创建表、占用或释放记录。
+
+这里查的是已有占用。即使授权过期，也可能仍有未核销的占用。返回 true 不能据此重派任务或确认完成。核销方还须独立验证原会话事件、停止原因、未处理输入以及交付凭据。
