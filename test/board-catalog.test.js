@@ -31,6 +31,26 @@ const catalog = { at, failed:1, sources:[
   {id:'private-b',label:'源乙',models:[model('common',3,at+30000)]}
 ] }
 
+test('coverage and model discovery are independent of dispatch, pricing and scope evidence',()=>{
+  const counters={scopeChecked:6,scopeDenied:1,scopeUnknown:2,quoteRequested:3}
+  const render=patch=>words(resources({coverage,catalog,...counters,...patch}))
+  assert.match(render({}),/范围已判定 6 .*其中未获许可 1 .*范围未知 2 .*已请求报价 3 .*完整报价 1/)
+  for(const key of Object.keys(counters)){
+    const partial={...counters}
+    delete partial[key]
+    const report=words(resources({coverage,catalog,...partial}))
+    assert.match(report,/许可范围与报价未知/)
+    assert.match(report,/缺岗位 2 .*缺授权范围 3 .*缺报价 4/)
+    assert.match(report,/4 个模型条目/)
+    assert.doesNotMatch(report,/完整报价 \d|范围已判定 \d|已请求报价 \d/)
+  }
+  for(const broken of [{...coverage,ready:2},{...coverage,missingRole:1,missingScope:4}]){
+    const report=render({coverage:broken})
+    assert.match(report,/许可范围与报价未知/)
+    assert.doesNotMatch(report,/完整报价 \d|其中未获许可 \d/)
+  }
+})
+
 test('collapses the directory, merging duplicate IDs only within one source', () => {
   const html = resources({catalog})
   const report = words(html)

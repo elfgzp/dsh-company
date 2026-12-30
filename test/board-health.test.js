@@ -39,9 +39,9 @@ test('resources distinguish readings, complete quotes and the separate dispatch 
   const snapshot = { ...native, budgetHealth }
   const report = resources(snapshot)
   for (const value of ['额度读数','实测来源 4','有效读数 6','退避模型 2','远端设备 1',
-    '派工许可','需跟进 18','已核预算 12','完整报价 3','业务派工未开启','下次复查'])
+    '派工许可','需跟进 18','资源快照覆盖 12','完整报价 3','业务派工未开启','下次复查'])
     assert.ok(report.includes(value), value)
-  assert.doesNotMatch(report,/hidden-value|已获授权|允许派工/)
+  assert.doesNotMatch(report,/hidden-value|已获授权|允许派工|已核预算|范围已判定|其中未获许可|范围未知|已请求报价/)
   assert.doesNotMatch(summary(snapshot),/额度读数|派工许可/)
   for (const sample of [native, { ...snapshot, mode:'shadow' }])
     assert.doesNotMatch(resources(sample),/额度读数|派工许可/)
@@ -55,10 +55,66 @@ test('invalid or stale diagnostics cannot claim a quote or silently imply zero',
     const report = read(patch)
     assert.match(report,/额度读数 未知/)
     assert.match(report,/派工许可/)
-    assert.doesNotMatch(report,/raw-value|已核预算 \d|完整报价 \d|实测来源 \d|有效读数 \d/)
+    assert.doesNotMatch(report,/raw-value|资源快照覆盖 \d|完整报价 \d|实测来源 \d|有效读数 \d/)
   }
   assert.match(read({quoted:0,nextCheckAt:null}),/完整报价 0/)
   assert.match(read({nextCheckAt:at+1000}),/复查已到期/)
+})
+
+const decisions = {authority:true,scopeChecked:11,scopeDenied:2,scopeUnknown:4,quoteRequested:7,
+  coverage:{tracked:18,missingRole:3,missingScope:6,missingQuote:6,ready:3}}
+const healthPage = (patch,executionConnected=false) => resources({...native,executionConnected,
+  budgetHealth:{...budgetHealth,...decisions,...patch}})
+
+test('a scope decision may be negative and a price request may not yield a complete quote',()=>{
+  for(const connected of [true,false]){
+    const report=healthPage({},connected)
+    for(const label of ['需跟进 18','资源快照覆盖 12','范围已判定 11','其中未获许可 2',
+      '范围未知 4','已请求报价 7','完整报价 3','缺岗位 3','缺授权范围 6','缺报价 6','依据齐全 3'])
+      assert.ok(report.includes(label),label)
+    assert.match(report,connected ? /执行接口已接入，开工须逐单授权/ : /业务派工未开启/)
+    assert.doesNotMatch(report,/已核预算|已获授权|允许派工/)
+  }
+  // A provider without a separate scope API can receive a request without
+  // returning a decision. The request alone must never count as permission.
+  const unknown=healthPage({scopeChecked:0,scopeDenied:0,scopeUnknown:15,quoteRequested:1,quoted:0,
+    coverage:{...decisions.coverage,missingScope:15,missingQuote:0,ready:0}})
+  assert.match(unknown,/范围已判定 0 .*范围未知 15 .*已请求报价 1 .*完整报价 0/)
+})
+
+test('partial or contradictory scope counts stay unknown without hiding fresh resource readings',()=>{
+  for(const patch of [{scopeChecked:undefined},{scopeDenied:null},{quoteRequested:'untrusted'},
+    {scopeUnknown:-1},{scopeChecked:12},{scopeDenied:12},{scopeDenied:1},{quoteRequested:2},
+    {quoteRequested:14},{scopeUnknown:1.2},{coverage:null},{authority:'untrusted'},
+    {scopeChecked:0,scopeDenied:0,scopeUnknown:0,quoteRequested:0,quoted:0}]){
+    const report=healthPage(patch)
+    assert.match(report,/资源快照覆盖 12/)
+    assert.match(report,/许可范围与报价未知/)
+    assert.doesNotMatch(report,/untrusted|范围已判定 \d|其中未获许可 \d|范围未知 \d|已请求报价 \d|完整报价 \d/)
+  }
+  for(const patch of [{at:at-300000},{at:at+1001},{windows:-1}]){
+    const report=healthPage(patch)
+    assert.match(report,/业务派工未开启/)
+    assert.doesNotMatch(report,/资源快照覆盖 \d|范围已判定 \d|其中未获许可 \d|范围未知 \d|已请求报价 \d|完整报价 \d/)
+  }
+})
+
+test('a disconnected quote service cannot manufacture zero decisions or imply a usable quote',()=>{
+  const missing={authority:false,scopeChecked:0,scopeDenied:0,scopeUnknown:15,quoteRequested:0,quoted:0,
+    coverage:{...decisions.coverage,missingScope:15,missingQuote:0,ready:0}}
+  for(const patch of [missing,{authority:false}]){
+    const report=healthPage(patch,true)
+    assert.match(report,/未收到预算岗的核价凭据/)
+    assert.match(report,/许可范围与报价未知/)
+    assert.match(report,/执行接口已接入，开工须逐单授权/)
+    assert.doesNotMatch(report,/范围已判定 \d|其中未获许可 \d|完整报价 \d|依据齐全 [1-9]/)
+  }
+  assert.match(healthPage(missing),/范围未知 15 .*已请求报价 0/)
+  assert.doesNotMatch(healthPage({authority:false}),/已请求报价/)
+  assert.match(healthPage(missing),/缺岗位 3/)
+  const interrupted=healthPage({...missing,quoteRequested:1})
+  assert.match(interrupted,/范围未知 15 .*已请求报价 1/)
+  assert.doesNotMatch(interrupted,/范围已判定 \d|其中未获许可 \d|完整报价 \d/)
 })
 
 test('reports directory-only hosts separately from queue probes and budget reporters',()=>{

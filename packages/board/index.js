@@ -159,15 +159,42 @@ function details({card,state,events,index,checkedAt,priority,review}) {
   </article>`
 }
 
-function budgetBasis({coverage, at, tracked}, now) {
+function coverageKnown({coverage, at, tracked, authority}, now) {
+  if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) return false
+  const {missingRole, missingScope, missingQuote, ready} = coverage
+  return recent(at, now) && [missingRole,missingScope,missingQuote,ready,coverage.tracked].every(count) &&
+    coverage.tracked === tracked && missingRole + missingScope + missingQuote + ready === tracked &&
+    (!ready || authority === true || authority === undefined)
+}
+
+function budgetBasis({coverage}, known) {
   if (coverage == null) return ''
   const {missingRole, missingScope, missingQuote, ready} = coverage
-  const known = recent(at, now) && [missingRole,missingScope,missingQuote,ready,coverage.tracked].every(count) &&
-    coverage.tracked === tracked && missingRole + missingScope + missingQuote + ready === tracked
   return `<section class="basis native-line"><h3>预算依据</h3>
     ${known ? `<span>缺岗位 <strong>${missingRole}</strong></span><span>缺授权范围 <strong>${missingScope}</strong></span>
       <span>缺报价 <strong>${missingQuote}</strong></span><span>依据齐全 <strong>${ready}</strong></span>` : '未知'}
   </section>`
+}
+
+function budgetDecisions(health, grouped) {
+  const {authority, tracked, coverage, scopeChecked, scopeDenied, scopeUnknown, quoteRequested, quoted} = health
+  const legacy = !['scopeChecked','scopeDenied','scopeUnknown','quoteRequested'].some(k=>Object.hasOwn(health,k))
+  const complete = `<span>完整报价 <strong>${quoted}</strong></span>`
+  const unknown = '<span class="muted">许可范围与报价未知</span>'
+  const connected = authority === true || !Object.hasOwn(health,'authority')
+  if (legacy) return connected ? complete : unknown
+  // A legacy provider can receive a quote request before establishing scope.
+  // A lost connection can also leave an observed request without a decision.
+  if (!grouped || ![scopeChecked,scopeDenied,scopeUnknown,quoteRequested].every(count) ||
+      scopeChecked + scopeUnknown + coverage.missingRole !== tracked || scopeDenied > scopeChecked ||
+      scopeDenied + scopeUnknown !== coverage.missingScope || quoted !== coverage.ready ||
+      quoteRequested > scopeChecked - scopeDenied + scopeUnknown || quoted > quoteRequested) return unknown
+  const unresolved = `<span>范围未知 <strong>${scopeUnknown}</strong></span>`
+  const requests = `<span>已请求报价 <strong>${quoteRequested}</strong></span>`
+  if (!connected) return authority === false ?
+    (scopeUnknown ? unresolved : '') + requests + unknown : unknown
+  return `<span>范围已判定 <strong>${scopeChecked}</strong></span>
+    <span>其中未获许可 <strong>${scopeDenied}</strong></span>${unresolved}${requests}${complete}`
 }
 
 function executionNotice(snapshot) {
@@ -179,12 +206,13 @@ function budgetSummary(snapshot) {
   const health = snapshot.budgetHealth ?? {}
   const { at, tracked, assessed, quoted, sourceCount, windows, cooling, remote, nextCheckAt } = health
   const now = snapshot.checkedAt ?? snapshot.at
+  const grouped = coverageKnown(health,now)
   const known = recent(at,now) &&
     [tracked,assessed,quoted,sourceCount,windows,cooling,remote].every(count) &&
     quoted <= assessed && assessed <= tracked && sourceCount <= windows &&
     (!windows || sourceCount > 0) && (!quoted || windows > 0) &&
     (nextCheckAt === null || (count(nextCheckAt) && valid(nextCheckAt)))
-  const next = nextCheckAt === null ? '下次复查时间未定' :
+  const next = !known || nextCheckAt === null ? '下次复查时间未定' :
     (nextCheckAt <= now ? '复查已到期 ' : '下次复查 ') + stamp(nextCheckAt)
   return `<section class="panel health" aria-label="预算核对">
     <div><h3>额度读数 ${known ? stamp(at) : '未知'}</h3>
@@ -194,11 +222,12 @@ function budgetSummary(snapshot) {
     </div>
     <div><h3>派工许可 <span class="notice">${executionNotice(snapshot)}</span></h3>
       ${known ? `<div class="native-line"><span>需跟进 <strong>${tracked}</strong></span>
-        <span>已核预算 <strong>${assessed}</strong></span><span>完整报价 <strong>${quoted}</strong></span></div>
+        <span>资源快照覆盖 <strong>${assessed}</strong></span></div>
+        <div class="native-line budget-decisions">${budgetDecisions(health,grouped)}</div>
         <div class="muted">${next}</div>
-        ${health.authority===false && quoted===0 ? '<p class="notice">未收到预算岗的核价凭据。余额只供查看，暂不能预占。</p>' : ''}` : '预算核对结果未知'}
+        ${health.authority===false ? '<p class="notice">未收到预算岗的核价凭据。余额只供查看，暂不能预占。</p>' : ''}` : '预算核对结果未知'}
     </div>
-    ${budgetBasis(health,now)}
+    ${budgetBasis(health,grouped)}
   </section>`
 }
 
@@ -699,6 +728,8 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 .health time,.health .notice{color:var(--muted);font-weight:400}
 .health strong{color:var(--mint);font-size:16px}
 .health .muted{margin-top:4px}
+.budget-decisions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5em),1fr))}
+.budget-decisions>.muted{grid-column:1/-1}
 .basis{grid-column:1/-1;border-top:1px solid var(--line);padding-top:9px}
 .health .basis h3{margin:0}
 .catalog{grid-column:1/-1;padding:0 clamp(14px,3vw,20px)}
