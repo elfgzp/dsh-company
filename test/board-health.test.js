@@ -77,3 +77,12 @@ test('reports directory-only hosts separately from queue probes and budget repor
   }
   assert.match(resources({...native,budgetHealth}),/上报预算的远端设备 1/)
 })
+
+test('an unplugged budget authority is distinct from an exhausted account',()=>{
+ const read=patch=>resources({...native,budgetHealth:{...budgetHealth,quoted:0,...patch}})
+ assert.match(read({authority:false}),/未收到预算岗的核价凭据/)
+ assert.doesNotMatch(read({authority:false}),/账户耗尽/)
+ for(const patch of [{},{authority:true},{authority:false,at:at+2000}]){
+   assert.doesNotMatch(read(patch),/未收到预算岗的核价凭据/)
+ }
+})

@@ -177,7 +177,8 @@ function budgetSummary(snapshot) {
     <div><h3>派工许可 <span class="notice">${executionNotice(snapshot)}</span></h3>
       ${known ? `<div class="native-line"><span>需跟进 <strong>${tracked}</strong></span>
         <span>已核预算 <strong>${assessed}</strong></span><span>完整报价 <strong>${quoted}</strong></span></div>
-        <div class="muted">${next}</div>` : '预算核对结果未知'}
+        <div class="muted">${next}</div>
+        ${health.authority===false && quoted===0 ? '<p class="notice">未收到预算岗的核价凭据。余额只供查看，暂不能预占。</p>' : ''}` : '预算核对结果未知'}
     </div>
     ${budgetBasis(health,now)}
   </section>`
