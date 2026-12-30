@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
+import { bindRegistry } from '../projects/registry.js'
 import { assessCard } from '../workflow/index.js'
 
 const terminal = status => status === 'done' || status === 'canceled'
@@ -52,7 +53,7 @@ function project(input) {
 }
 
 // The adapter authenticates the source before calling ingest.
-export function openInbox(path) {
+export function openInbox(path, company) {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
   const db = new DatabaseSync(path)
   db.exec(`
@@ -67,6 +68,18 @@ export function openInbox(path) {
       card TEXT NOT NULL, history TEXT NOT NULL
     ) STRICT;
   `)
+  let registry
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (company) registry = bindRegistry(db, company)
+    else if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='company_definition'").get())
+      throw Error('company definition required')
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    db.close()
+    throw error
+  }
   const store = db.prepare('INSERT OR REPLACE INTO inbox_cards VALUES (?, ?, ?, ?, ?)')
   const current = db.prepare('SELECT * FROM inbox_cards WHERE id = ?')
   const receipt = db.prepare('SELECT digest FROM inbox_receipts WHERE source = ? AND event_id = ?')
@@ -82,6 +95,7 @@ export function openInbox(path) {
     const digest = createHash('sha256').update(JSON.stringify([version, payload])).digest('hex')
     db.exec('BEGIN IMMEDIATE')
     try {
+      registry?.check()
       const old = current.get(card.id)
       if (old && old.source !== source) throw new Error('card source conflict')
       const seen = receipt.get(source, eventId)
@@ -97,6 +111,7 @@ export function openInbox(path) {
         const history = old ? JSON.parse(old.history) : []
         history.unshift({ type: card.status, at: now, decision: assessCard(card, now).reason })
         // Keep the display short without forgetting event IDs or version digests.
+        registry?.apply(card, version)
         store.run(card.id, source, version, payload, JSON.stringify(history.slice(0, 8)))
       }
       db.exec('COMMIT')
@@ -117,7 +132,7 @@ export function openInbox(path) {
     return { ...card, version: row.version, ...assessCard(card, now ?? events[0].at), events }
   }
   return {
-    ingest,
+    ingest, registry: registry?.snapshot,
     snapshot: () => all.all().map(row => view(row)),
     due: now => elapsed.all(time(now)).map(row => view(row, now)),
     close: () => db.close(),

@@ -50,3 +50,26 @@ test('optional flow summaries are linked without dispatch and never prove active
   assert.equal(notify, null)
   assert.equal(service.flowSummary(), null)
 })
+
+test('subscribers reconcile disconnected flows and expose only fixed failure types',()=>{
+  let attach,s,listener,revision=1
+  plugin.apply({
+    effect(fn){fn()},inject(names,fn){attach=fn},
+    reflect:{provide(k,value){s=value}},webServer:{register(){}}
+  })
+  const changes=[]
+  const unsubscribe=s.onFlowChange(()=>changes.push(s.flowSummary()?.revision??null))
+  const stop=attach({flowboardSources:{
+    subscribeState(fn){listener=fn; return ()=>{}},
+    getStateSummary(){return {revision,flows:[
+      {id:'fb-abcdefabcdefabcd',status:'waiting_human',errorCause:'report_missing'},
+      {id:'fb-abcdefabcdefaaaa',status:'waiting_human',errorCause:'private notes'},
+    ]}}
+  }})
+  assert.equal(s.flowSummary().flows[0].missingReport,true)
+  assert.equal(s.flowSummary().flows[1].missingReport,false)
+  assert.ok(!JSON.stringify(s.flowSummary()).includes('private notes'))
+  revision++;listener();listener();stop();unsubscribe()
+  assert.deepEqual(changes,[1,2,null])
+  assert.equal(typeof s.observeSession,'function')
+})

@@ -1,3 +1,4 @@
+import { observeSession } from './packages/sessions/index.js'
 import { openCompany } from './packages/company/index.js'
 import { deriveProjects } from './packages/projects/index.js'
 import { classifyMessage, renderOwnerQuestion } from './packages/messages/index.js'
@@ -20,18 +21,33 @@ export const inject = ['connection', 'connection.authentication', 'webServer']
 export function apply(ctx) {
   const workspace = createWorkspace()
   let summary = null
+  const listeners = new Set()
+  const change = data => {
+    summary = data
+    for (const fn of [...listeners]) {
+      try { Promise.resolve(fn()).catch(()=>{}) } catch {}
+    }
+  }
   const service = Object.freeze({
     version: 1, openLoop, observeFlows, inspectHopper, openInbox, plan, assessCard, openJournal, isRunning,
+    observeSession,
+    onFlowChange(fn) {
+      if (typeof fn !== 'function') throw new TypeError('Expected listener')
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
     openCompany, deriveProjects, classifyMessage, renderOwnerQuestion, planRecovery,
     registerView: workspace.registerView, flowSummary: () => structuredClone(summary)
   })
   ctx.inject?.(['flowboardSources'], child => {
     const source = child.flowboardSources
     if (!source?.subscribeState || !source.getStateSummary) return
-    const stop = observeFlows(source, value => { summary = value })
-    return () => { stop(); summary = null }
+    const stop = observeFlows(source, change)
+    return () => { stop(); change(null) }
   })
-  const render = data => renderBoard({ ...data, flowCount: summary?.flows.length })
+  const render = data => renderBoard({ ...data, flowCount: summary?.flows.length,
+    flowWaiting: summary?.flows.filter(row => row.status === 'waiting_human').length,
+    flowMissing: summary?.flows.filter(row => row.missingReport).length })
   ctx.effect(() => ctx.reflect.provide(provide, service), 'company: policies')
   ctx.effect(() => ctx.webServer.register(boardRoute(workspace, render, ctx.connection)),
     'company: owner board')

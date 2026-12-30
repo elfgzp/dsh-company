@@ -12,6 +12,7 @@ export function observeFlows(source, onSummary) {
     const summary = flows.filter(row => typeof row?.id === 'string' &&
       /^fb-[0-9a-f]{16}$/.test(row.id) && statuses.has(row.status)).map(row => ({
         id: row.id, status: row.status,
+        missingReport: row.status === 'waiting_human' && row.errorCause === 'report_missing',
         round: Number.isSafeInteger(row.round) ? row.round : null,
         updatedAt: Number.isSafeInteger(row.updatedAt) ? row.updatedAt : null
       }))

@@ -111,3 +111,58 @@ test('an old source timestamp stays distinct from the time of opening a view', (
   assert.ok(!renderBoard({mode:'shadow', at}).includes('读取时距采集'))
   assert.ok(!renderBoard({mode:'shadow', at, checkedAt:at-1}).includes('读取时距采集'))
 })
+
+test('native mode separates read-only tracking, flow waits, owner decisions and imported rules', () => {
+  const html = renderBoard({
+    mode: 'native', at, importedAt: at - 60000, checkedAt: at + 60000, subscriptionCount: 7,
+    automation: { total: 15, enabled: 9, checkedAt: at - 120000 },
+    flowCount: 5, flowWaiting: 4, flowMissing: 2,
+    cards: [{ status: 'blocked', needsOwner: true }, { status: 'todo' }],
+  })
+  for (const value of ['原生模式', '已登记 7 张原单', '只读跟进', '业务派工未开启',
+    '原生流程 5 条', '流程等待 4', '缺报告 2', '本人待确认 1',
+    '旧规则 15 条', '启用 9 条', '仅迁入时']) assert.ok(html.includes(value), value)
+  for (const [label, time] of [['本次核对', at], ['迁入源采集', at - 60000], ['旧规则核对', at - 120000]]) {
+    assert.ok(html.includes(label + ' <time datetime="' + new Date(time).toISOString() + '"'), label)
+  }
+  assert.equal(html.match(/data-inbox="yes"/g)?.length, 1)
+  assert.doesNotMatch(html, /拟跟进|读取时距采集|已接入流程摘要|data-state="running"/)
+})
+
+test('native summaries keep zero distinct from unknown and omit malformed private fields', () => {
+  const unknown = renderBoard({
+    mode: 'native', subscriptionCount: -1, flowCount: 'not-a-count',
+    automation: { enabled: 30, total: 'private', checkedAt: 'private' },
+  })
+  assert.ok(unknown.includes('业务派工未开启'))
+  assert.doesNotMatch(unknown, /已登记 -1|原生流程 0 条|启用 30 条|流程等待 0|缺报告 0|private|not-a-count/)
+  const empty = renderBoard({ mode: 'native', subscriptionCount: 0, flowCount: 0, flowWaiting: 0, flowMissing: 0,
+    automation: { total: 0, enabled: 0, checkedAt: at } })
+  for (const label of ['已登记 0 张原单', '原生流程 0 条', '流程等待 0', '缺报告 0', '旧规则 0 条'])
+    assert.ok(empty.includes(label), label)
+  assert.doesNotMatch(renderBoard({ mode: 'demo', automation: { total: 5 } }), /业务派工未开启|旧规则 5 条/)
+})
+
+test('paused work keeps its stage in the list and details and never advertises a retry', () => {
+  const html = renderBoard({ mode: 'native', at, cards: [
+    { id: 'one', status: 'todo', paused: true, retryAt: at + 80000, next: 'old-action' },
+    { id: 'two', status: 'todo' },
+    { id: 'three', status: 'in_progress', paused: true, active: true, sessionId: 'old' },
+  ] })
+  assert.equal(html.match(/待办 · 已暂停/g)?.length, 2)
+  assert.equal(html.match(/data-state="todo"/g)?.length, 2)
+  assert.equal(html.match(/data-paused="yes"/g)?.length, 2)
+  assert.match(html, /<option value="paused">已暂停<\/option>/)
+  assert.doesNotMatch(html, /old-action|下次复查|data-state="running"/)
+  assert.ok(!renderBoard({ cards: [{ status: 'todo' }] }).includes('待办 · 已暂停'))
+})
+
+test('priority labels take precedence in both views and are escaped like all other text', () => {
+  const html = renderBoard({ cards: [
+    { id: 'one', status: 'todo', priority: 'obsolete', priorityLabel: '<Demo>' },
+    { id: 'two', status: 'todo', priority: 'fallback', priorityLabel: '  ' },
+  ] })
+  assert.equal(html.match(/&lt;Demo&gt;/g)?.length, 2)
+  assert.equal(html.match(/fallback/g)?.length, 2)
+  assert.doesNotMatch(html, /obsolete|<Demo>/)
+})

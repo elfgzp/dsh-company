@@ -49,7 +49,7 @@ function stamp(at) {
 
 function stateOf(card) {
   if (card.status === 'in_progress') {
-    return card.active === true && has(card.sessionId) ? 'running' : 'unverified'
+    return card.paused !== true && card.active === true && has(card.sessionId) ? 'running' : 'unverified'
   }
   return ['pending','todo','blocked','review','done','canceled'].includes(card.status) ? card.status : 'unknown'
 }
@@ -62,12 +62,18 @@ function fields(rows) {
   return `<dl>${rows.map(([k,v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`
 }
 
-function taskRow({card, state, index, project}) {
+function stageBadge(card, state) {
+  if (card.paused !== true) return badge(states[state],state)
+  const label = card.status === 'in_progress' ? '进行中' : states[state]
+  return badge(label + ' · 已暂停','paused')
+}
+
+function taskRow({card, state, index, project, priority}) {
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
-    data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" aria-pressed="false">
-    <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${badge(states[state],state)}</span>
+    data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
+    <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
     <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${text(card.role,'岗位未知')}</span>
-      ${has(card.priority) ? `<b>${text(card.priority)}</b>` : ''}<code>${text(card.id,'')}</code></span>
+      ${priority ? `<b>${priority}</b>` : ''}<code>${text(card.id,'')}</code></span>
   </button>`
 }
 
@@ -79,19 +85,19 @@ function eventRow({card,index,event}) {
   </button>`
 }
 
-function details({card,state,events,index,checkedAt}) {
+function details({card,state,events,index,checkedAt,priority}) {
   const trace = events.map(event => `<li><div class="line"><b>${text(event.type,'类型未知')}</b>${stamp(event.at)}</div>
     <div class="note">${text(event.decision,'未提供结论')}</div></li>`).join('')
   const reason = state === 'blocked' ? '阻塞原因' : '当前原因'
   return `<article data-index="${index}" hidden>
-    <div class="line">${badge(states[state],state)}<code>${text(card.id,'未提供卡号')}</code></div>
+    <div class="line">${stageBadge(card,state)}<code>${text(card.id,'未提供卡号')}</code></div>
     <h2>${text(card.title,'未提供标题')}</h2>
-    <div class="context">${text(card.project,'项目未知')} · ${text(card.role,'岗位未知')}${has(card.priority) ? ' · '+text(card.priority) : ''}</div>
+    <div class="context">${text(card.project,'项目未知')} · ${text(card.role,'岗位未知')}${priority ? ' · '+priority : ''}</div>
     <div class="summary ${state}">
-      ${state === 'unverified' ? '<strong>缺少活跃会话证据</strong>' : ''}
+      ${state === 'unverified' && card.paused !== true ? '<strong>缺少活跃会话证据</strong>' : ''}
       <h3>${reason}</h3><div class="note">${text(card.reason)}</div>
-      <h3>下一步</h3><div class="note">${text(card.next)}</div>
-      ${valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
+      <h3>下一步</h3><div class="note">${card.paused === true ? '等待明确恢复后再核对' : text(card.next)}</div>
+      ${card.paused !== true && valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
     </div>
     ${fields([
       ['负责人',text(card.owner)],['关联会话',text(card.sessionId)],
@@ -140,6 +146,29 @@ function resourcePanels(snapshot) {
   </section>`
 }
 
+function nativeSummary(snapshot, inbox) {
+  const count = n => Number.isSafeInteger(n) && n >= 0
+  const part = (n, total) => count(total) && count(n) && n <= total ? n : '未知'
+  const { subscriptionCount, flowCount, flowWaiting, flowMissing, automation } = snapshot
+  const tracking = count(subscriptionCount) ? '已登记 ' + subscriptionCount + ' 张原单' : '登记数未知'
+  const flows = count(flowCount) ? '原生流程 ' + flowCount + ' 条' : '原生流程数未知'
+  const rules = count(automation?.total) ? '旧规则 ' + automation.total + ' 条' : '旧规则数未知'
+  const enabled = part(automation?.enabled, automation?.total)
+  const enabledText = enabled === '未知' ? '启用数未知' : '启用 ' + enabled + ' 条'
+  return `<section class="native" aria-label="原生跟进概览">
+    <div>
+      <div class="native-line"><b>${tracking} · 只读跟进</b><span class="notice">业务派工未开启</span></div>
+      <div class="native-line"><span>${flows}</span><span>流程等待 ${part(flowWaiting,flowCount)}</span>
+        <span>缺报告 ${part(flowMissing,flowCount)}</span><strong>本人待确认 ${inbox}</strong></div>
+    </div>
+    <div class="origin">
+      <div class="native-line"><span>迁入源采集 ${stamp(snapshot.importedAt)}</span>
+        <span>旧规则核对 ${stamp(automation?.checkedAt)}</span></div>
+      <div class="native-line"><span>${rules} · ${enabledText}（仅迁入时）</span></div>
+    </div>
+  </section>`
+}
+
 function latest(a,b) {
   if (!valid(a.at)) return valid(b.at) ? 1 : 0
   return valid(b.at) ? b.at - a.at : -1
@@ -151,13 +180,15 @@ export function renderBoard(snapshot = {}) {
   const items = list(snapshot.cards).map((card,index) => {
     const name = has(card.project) ? String(card.project) : ''
     if (!projects.has(name)) projects.set(name,projects.size)
-    return {card, index, checkedAt: snapshot.checkedAt ?? snapshot.at, project:projects.get(name), state:stateOf(card), events:list(card.events).sort(latest)}
+    const priority = text(has(card.priorityLabel) ? card.priorityLabel : card.priority, '')
+    return {card, index, priority, checkedAt: snapshot.checkedAt ?? snapshot.at, project:projects.get(name), state:stateOf(card), events:list(card.events).sort(latest)}
   })
   const events = items.flatMap(({card,index,events}) => events.map(event => ({card,index,event})))
     .sort((a,b) => latest(a.event,b.event))
   const inbox = items.filter(({card}) => card.needsOwner === true).length
   const views = [['board','工作台'],['inbox','收件箱'],['trace','流程追踪'],['resources','资源']]
-  const mode = new Map([['shadow','影子模式'],['live','运行快照'],['demo','演示数据']]).get(snapshot.mode) || '模式未知'
+  const native = snapshot.mode === 'native'
+  const mode = new Map([['native','原生模式'],['shadow','影子模式'],['live','运行快照'],['demo','演示数据']]).get(snapshot.mode) || '模式未知'
   const age = valid(snapshot.at) && valid(snapshot.checkedAt) && snapshot.checkedAt >= snapshot.at
     ? ' · 读取时距采集 ' + Math.floor((snapshot.checkedAt - snapshot.at) / 60000) + ' 分钟' : ''
   const metrics = [['all','全部任务'],['running','执行中'],['blocked','阻塞'],['review','待验收']]
@@ -168,12 +199,12 @@ export function renderBoard(snapshot = {}) {
 <title>工作看板</title><style>${styles}</style></head>
 <body><header><div class="wrap">
   <div class="head"><span class="mark">${icon('board')}</span><h1>工作看板</h1><span class="mode">${mode}</span>
-    <span class="date">快照 · ${stamp(snapshot.at)}${age}</span></div>
+    <span class="date">${native ? '本次核对 ' + stamp(snapshot.at) : '快照 · ' + stamp(snapshot.at) + age}</span></div>
   <nav aria-label="视图">${views.map(([key,name]) => `<button data-view="${key}" aria-pressed="${key==='board'}">
     ${icon(key)}${name}${key==='inbox' ? `<small>${inbox}</small>` : ''}</button>`).join('')}</nav>
 </div></header>
 <main class="wrap">
-  ${Number.isSafeInteger(snapshot.flowCount) ? `<p class="muted">已接入流程摘要 ${snapshot.flowCount} 条 · 按卡片证据核实执行</p>` : ''}
+  ${native ? nativeSummary(snapshot, inbox) : Number.isSafeInteger(snapshot.flowCount) ? `<p class="muted">已接入流程摘要 ${snapshot.flowCount} 条 · 按卡片证据核实执行</p>` : ''}
   ${snapshot.mode === 'shadow' && Number.isSafeInteger(snapshot.subscriptionCount) ? `<p class="muted">拟跟进 ${snapshot.subscriptionCount} 张卡 · 仅对照，未派发</p>` : ''}
   <section id="metrics" aria-label="全部任务概览">${metrics.map(([state,label]) => `<button class="${state}" data-filter="${state}" aria-pressed="${state==='all'}">
     <span>${icon(state)}${label}</span><strong>${state==='all' ? items.length : items.filter(i=>i.state===state).length}</strong></button>`).join('')}</section>
@@ -184,7 +215,7 @@ export function renderBoard(snapshot = {}) {
       <div class="filters">
         <label>${icon('search')}<input type="search" id="query" placeholder="搜索标题、卡号或负责人" aria-label="搜索"></label>
         <select id="project" aria-label="按项目筛选"><option value="">全部项目</option>${Array.from(projects,([name,id])=>`<option value="${id}">${text(name,'项目未知')}</option>`).join('')}</select>
-        <select id="status" aria-label="按状态筛选"><option value="all">全部状态</option>${Object.entries(states).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
+        <select id="status" aria-label="按状态筛选"><option value="all">全部状态</option>${items.some(i => i.card.paused === true) ? '<option value="paused">已暂停</option>' : ''}${Object.entries(states).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
       </div></div>
       <div id="rows">${items.map(taskRow).join('')}</div>
       <div id="events" hidden>${events.map(eventRow).join('')}</div>
@@ -254,7 +285,7 @@ function refresh() {
   for (const row of rows) {
     row.hidden = (inbox && row.dataset.inbox !== 'yes') ||
       (project.value !== '' && row.dataset.project !== project.value) ||
-      (state !== 'all' && row.dataset.state !== state) ||
+      (state === 'paused' ? row.dataset.paused !== 'yes' : state !== 'all' && row.dataset.state !== state) ||
       (term !== '' && !terms[row.dataset.index].includes(term))
   }
   if (trace) for (const event of events) event.hidden = rows[event.dataset.index].hidden
@@ -326,6 +357,14 @@ nav button{font-weight:600;color:var(--muted);padding:15px 3px 13px;border-botto
 nav button[aria-pressed=true]{color:var(--mint);border-color:currentColor}
 small{color:var(--mint);background:var(--tint);border-radius:99px}
 main{padding:22px 0 40px}
+.native{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:12px 20px;margin:0 0 16px;padding:12px 16px;border:1px solid var(--line);border-radius:14px;background:var(--paper);font-size:13px}
+.native-line{display:flex;align-items:center;flex-wrap:wrap;gap:3px 14px;min-width:0}
+.native-line+.native-line{margin-top:4px}
+.native b{font-size:14px;color:var(--mint)}
+.native strong{border-left:1px solid var(--line);padding-left:14px}
+.notice{display:inline-block;background:var(--wash);font-size:12px;border-radius:6px;padding:2px 7px}
+.origin{color:var(--muted);border-left:1px solid var(--line);padding-left:20px}
+.origin,.origin time{font-size:12px}
 #metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
 .panel,#metrics button{background:var(--paper);border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #0c344004}
 #metrics button{text-align:left;padding:16px 19px;border-top:3px solid transparent;background-clip:padding-box}
@@ -354,6 +393,7 @@ input{padding-left:36px}
 .badge{display:inline-flex;color:var(--tone,var(--muted));background:var(--bg,var(--wash));border-radius:7px;font-size:12px;padding:3px 9px;font-weight:650;flex-shrink:0;gap:5px}
 .badge:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
 .running{--tone:#00705a;--bg:#e6f7ef}
+.paused{--tone:#586776;--bg:#edf1f5}
 .blocked{--tone:#a14a17;--bg:#fff1e4}
 .review{--tone:#4a53a1;--bg:#eeefff}
 .unverified{--tone:#94571b;--bg:#fff7d7}
@@ -391,6 +431,8 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 @media(hover:hover){.row:hover,#metrics button:hover{background:#f7fbfa}}
 @media(min-width:861px){.row[aria-pressed=true]{box-shadow:inset 4px 0 var(--mint);background:#eff9f5}}
 @media(max-width:860px){
+  .native{grid-template-columns:minmax(0,1fr);gap:7px}
+  .origin{border-left:0;border-top:1px solid var(--line);padding:6px 0 0}
   #work,#resources{grid-template-columns:minmax(0,1fr)}
   aside{display:none}
   body:has(dialog[open]){overflow:hidden}
@@ -402,6 +444,11 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 @media(max-width:620px){
   .wrap{width:calc(100% - 24px)}
   main{padding-top:14px}
+  .native{font-size:12px;padding:10px 12px;margin-bottom:12px}
+  .native b{font-size:13px}
+  .native-line{column-gap:9px}
+  .native strong{padding-left:0;border:0}
+  .origin,.origin time{font-size:11px}
   .head{gap:7px;padding:14px 0 4px;flex-wrap:wrap}
   h1{font-size:18px}
   .mark{height:29px;width:29px;border-radius:9px}
@@ -425,5 +472,12 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
   .meta code{font-size:11px}
   .badge{padding:3px 7px}
   time{font-size:12px}
+}
+@media(max-width:365px){
+  .native{padding:8px;font-size:11px}
+  .native b{font-size:12px}
+  .notice{padding:2px 4px;font-size:11px}
+  .native-line{column-gap:6px}
+  #metrics button{padding-inline:6px}
 }
 `

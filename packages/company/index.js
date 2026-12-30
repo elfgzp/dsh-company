@@ -15,13 +15,18 @@ export function openCompany(path, definition, adapters = {}) {
   const running = new Set()
   let generation = 0
   let closed = false, ready = false
-  function update({ cards, decisions, at }) {
+  let startup = true
+  function update({ cards, decisions, at, registry }) {
     const tick = ++generation
-    const rows = cards.map(card => ({ ...card, origin: 'original' }))
-    const changes = deriveProjects(company, rows, current)
-    const retired = new Set(changes.retire.map(s => s.key))
-    const subscriptions = current.subscriptions.filter(s => !retired.has(s.key)).concat(changes.subscribe)
-    current = { complete: true, projects: [...company.projects], subscriptions }
+    const subscriptions = registry.subscriptions
+    const was = new Set(current.subscriptions.map(s=>s.key))
+    const still = new Set(subscriptions.map(s=>s.key))
+    const changes = startup ? { createProjects:[], retire:[], subscribe:[] } : {
+      createProjects:registry.projects.filter(id=>!current.projects.includes(id)),
+      retire:current.subscriptions.filter(s=>!still.has(s.key)),
+      subscribe:subscriptions.filter(s=>!was.has(s.key))
+    }
+    current = registry
     const byId = new Map(cards.map(c => [c.id, c]))
     const active = new Map(subscriptions.map(s => [s.cardId, s]))
     const candidates = decisions.filter(row => {
@@ -60,8 +65,9 @@ export function openCompany(path, definition, adapters = {}) {
 
   let loop
   try {
-    loop = openLoop(path, { devices, now, schedule: adapters.schedule, onError: adapters.onError, onChange: update })
+    loop = openLoop(path, { company, devices, now, schedule: adapters.schedule, onError: adapters.onError, onChange: update })
   } catch (error) { journal.close(); throw error }
+  startup = false
   ready = true
   return {
     receive(event) {
@@ -76,6 +82,7 @@ export function openCompany(path, definition, adapters = {}) {
     receipt: journal.receive,
     readAttempt: journal.read,
     snapshot: loop.snapshot,
+    registry: loop.registry,
     batch: loop.batch,
     refresh: loop.refresh,
     settled: () => Promise.all([...running]),

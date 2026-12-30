@@ -1,6 +1,6 @@
 {
   "name": "@elfgzp/dsh-company",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "type": "module",
   "description": "Composable callback and resource policies for a single-operator DSH workspace",
   "license": "MIT",
@@ -28,7 +28,8 @@
     "./dispatch": "./packages/dispatch/index.js",
     "./messages": "./packages/messages/index.js",
     "./recovery": "./packages/recovery/index.js",
-    "./projects": "./packages/projects/index.js"
+    "./projects": "./packages/projects/index.js",
+    "./sessions": "./packages/sessions/index.js"
   },
   "files": [
     "index.js",
@@ -54,7 +55,9 @@
     "packages/dispatch/index.js",
     "packages/messages/index.js",
     "packages/recovery/index.js",
-    "packages/projects/index.js"
+    "packages/projects/index.js",
+    "packages/projects/registry.js",
+    "packages/sessions/index.js"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

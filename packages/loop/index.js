@@ -9,9 +9,9 @@ function later(fn, delay) {
 
 // One wake-up for the whole installation. onChange is a read-only projection;
 // a candidate still needs authenticated acceptance and a single-writer grant.
-export function openLoop(path, { now = Date.now, schedule = later, devices = () => [],
+export function openLoop(path, { company, now = Date.now, schedule = later, devices = () => [],
   onChange = () => {}, onError = () => {} } = {}) {
-  const db = openInbox(path)
+  const db = openInbox(path, company)
   let cancel, generation = 0, closed = false
   let depth = 0, dirty = false
   function reconcile() {
@@ -31,7 +31,7 @@ export function openLoop(path, { now = Date.now, schedule = later, devices = () 
         try { reconcile() } catch (error) { onError(error) }
       }, Math.min(...deadlines) - at)
     }
-    if (cards.length) onChange({ ...result, at, cards })
+    if (cards.length) onChange({ ...result, at, cards, registry:db.registry?.() })
   }
   try { reconcile() } catch (error) { cancel?.(); db.close(); throw error }
   return {
@@ -53,6 +53,7 @@ export function openLoop(path, { now = Date.now, schedule = later, devices = () 
     },
     refresh: reconcile,
     snapshot: db.snapshot,
+    registry: db.registry,
     close() {
       if (closed) return
       closed = true
