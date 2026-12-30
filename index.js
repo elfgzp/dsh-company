@@ -1,5 +1,5 @@
 import { observeSession, followAttempt } from './packages/sessions/index.js'
-import { openCompany } from './packages/company/index.js'
+import { openCompany, openTransferQueue } from './packages/company/index.js'
 import { deriveProjects } from './packages/projects/index.js'
 import { classifyMessage, renderOwnerQuestion } from './packages/messages/index.js'
 import { planRecovery } from './packages/recovery/index.js'
@@ -29,7 +29,7 @@ export function apply(ctx) {
     }
   }
   const service = Object.freeze({
-    version: 1, openLoop, observeFlows, inspectHopper, openInbox, plan, assessCard, openJournal, isRunning,
+    version: 1, openLoop, openTransferQueue, observeFlows, inspectHopper, openInbox, plan, assessCard, openJournal, isRunning,
     observeSession, followAttempt, quoteRoutes,
     onFlowChange(fn) {
       if (typeof fn !== 'function') throw new TypeError('Expected listener')

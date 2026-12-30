@@ -18,7 +18,8 @@ export async function dispatchOnce({ card, devices, binding, journal, acceptIfId
   const fields = ['operationId', 'deviceId', 'runId', 'sessionId', 'epoch', 'domain', 'poolId',
     'cardId', 'version', 'reservationId', 'validUntil']
   const command = Object.freeze(Object.fromEntries(fields.map(k => [k, binding[k]])))
-  const grant = journal.grant(command)
+  const grant = journal.grant(binding.selectionHash === undefined ? command :
+    { ...command, selectionHash: binding.selectionHash })
   if (grant.status !== 'bound') return { status: grant.status }
   try {
     const receipt = await acceptIfIdle(command)

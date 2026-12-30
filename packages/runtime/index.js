@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { bindAttempt, reduceReceipt } from '../control/index.js'
 
+const validHash = value => value === undefined || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))
 const keys = ['operationId', 'epoch', 'deviceId', 'sessionId', 'runId', 'cardId', 'version', 'domain', 'poolId', 'reservationId']
 
 // One scheduler, one local database. The caller authenticates the adapter.
@@ -37,6 +38,7 @@ export function bindJournal(db, { check, project, now } = {}) {
         OR json_extract(state, '$.sessionId') = ?
         OR json_extract(state, '$.cardId') = ?)
     LIMIT 1`)
+  const reserved = db.prepare('SELECT 1 FROM reservations WHERE id=?')
   const reserve = db.prepare('INSERT OR IGNORE INTO reservations VALUES (?)')
   const read = id => JSON.parse(load.get(id)?.state ?? 'null')
   const deadline = `CASE WHEN json_extract(state,'$.phase')='active' THEN json_extract(state,'$.activeUntil')
@@ -65,6 +67,19 @@ export function bindJournal(db, { check, project, now } = {}) {
   return {
     read,
     isOccupied: (cardId, sessionId) => !!occupied.get(null, sessionId ?? null, cardId),
+    // Read-only preflight before advancing an imported source revision.
+    // grant() repeats the checks inside its write transaction.
+    canBind(binding) {
+      try {
+        const old = read(binding.operationId)
+        bindAttempt(old,binding)
+        const domain = binding.domain ?? binding.operationId
+        return validHash(binding.selectionHash) && typeof domain === 'string' && !!domain.trim() && domain.trim() === domain &&
+          (!old?.domain || domain === old.domain) && (!old?.cardId || old.cardId === binding.cardId) &&
+          !occupied.get(domain,binding.sessionId,binding.cardId ?? null) &&
+          (binding.reservationId == null || !reserved.get(binding.reservationId))
+      } catch { return false }
+    },
     nextDeadline: () => next.get().at ?? Infinity,
     expire(at) {
       if (!due.get(at)) return false
@@ -85,9 +100,14 @@ export function bindJournal(db, { check, project, now } = {}) {
       const state = bindAttempt(old, binding)
       const domain = binding.domain ?? binding.operationId
       if (typeof domain !== 'string' || !domain.trim() || domain !== domain.trim() ||
-          (old?.domain && old.domain !== domain)) throw new Error('Invalid write domain')
+          (old?.domain && old.domain !== domain) || (old?.cardId && old.cardId !== binding.cardId)) throw new Error('Invalid write domain')
       if (occupied.get(domain, state.sessionId, binding.cardId ?? null)) return { status: 'occupied' }
       if (binding.reservationId != null && !reserve.run(binding.reservationId).changes) return { status: 'occupied' }
+      if (binding.selectionHash !== undefined) {
+        if (!validHash(binding.selectionHash))
+          throw new Error('Invalid selection fingerprint')
+        state.selectionHash = binding.selectionHash
+      }
       if (binding.domain !== undefined) state.domain = domain
       for (const key of ['cardId','poolId','reservationId']) {
         if (typeof binding[key] === 'string') state[key] = binding[key]

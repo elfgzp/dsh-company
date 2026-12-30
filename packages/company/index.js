@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { deriveProjects } from '../projects/index.js'
 import { openLoop, withBudget } from '../loop/index.js'
 import { dispatchOnce } from '../dispatch/index.js'
@@ -90,6 +91,8 @@ export function openCompany(path, definition, adapters = {}) {
     },
     receipt: loop.receipt,
     readAttempt: journal.read,
+    isOccupied: journal.isOccupied,
+    canBind: journal.canBind,
     snapshot: loop.snapshot,
     registry: loop.registry,
     batch: loop.batch,
@@ -104,4 +107,94 @@ export function openCompany(path, definition, adapters = {}) {
       loop.close()
     }
   }
+}
+
+// The trusted issuer is the only durable source of pending transfers.
+// A wake is a hint, never an instruction to replay a stored command.
+export function openTransferQueue({ read, inspect, publish, prepare=()=>{}, attempt, now=Date.now }) {
+  if (![read,inspect,publish,prepare,attempt,now].every(f=>typeof f==='function'))
+    throw new TypeError('Incomplete transfer adapter')
+  let closed=false, running, dirty=false, published=[]
+  const hold=()=>({status:'hold'})
+  const key=s=>typeof s==='string' && s.length>0 && s.length<=240 && s.trim()===s
+  function readLive() {
+    if(closed)return null
+    let batch
+    try {batch=structuredClone(read())}catch{return null}
+    const at=now()
+    if(!Number.isSafeInteger(at)||batch?.complete!==true||!Number.isSafeInteger(batch.issuedAt)||
+       batch.issuedAt<0||batch.issuedAt>at||!Number.isSafeInteger(batch.validUntil)||
+       batch.validUntil<=at||batch.validUntil-batch.issuedAt>300000||
+       !Array.isArray(batch.transfers)||batch.transfers.length>256)return null
+    return batch.transfers
+  }
+  function snapshot(transfers=readLive()) {
+    if(!transfers)return []
+    const at=now()
+    const seen=new Set(), conflicts=new Set()
+    for(const row of transfers){
+      if(!key(row?.card?.id)||!key(row?.eventId))return []
+      for(const id of ['c:'+row.card.id,'e:'+row.eventId]){
+        if(seen.has(id))conflicts.add(id)
+        seen.add(id)
+      }
+    }
+    const result=[]
+    for(const row of transfers){
+      const {id,role,status,project}=row?.card??{}
+      if(![id,role,status,project,row?.eventId].every(key)||
+        conflicts.has('c:'+id)||conflicts.has('e:'+row.eventId)||
+        !Number.isSafeInteger(row.version)||!Number.isSafeInteger(row.previousVersion)||
+        row.version<=row.previousVersion||row.previousVersion<1||
+        !Number.isSafeInteger(row.validUntil)||row.validUntil<=at)continue
+      let policy
+      try{policy=inspect(structuredClone(row))}catch{continue}
+      if(!Number.isFinite(policy?.priority))continue
+      result.push({row,priority:policy.priority,ticket:{id,version:row.version,status,project,role}})
+    }
+    return result.sort((a,b)=>b.priority-a.priority)
+  }
+  function update(entries) {
+    const next=entries.map(e=>e.ticket)
+    if(isDeepStrictEqual(next,published))return
+    published=next
+    publish(structuredClone(next))
+  }
+  async function pass() {
+    const transfers=readLive()
+    const entries=snapshot(transfers)
+    update(entries)
+    if(closed||!entries.length)return hold()
+    try{await prepare()}catch{return hold()}
+    for(const entry of entries){
+      // Re-read after quota I/O, at reservation and immediately before delivery.
+      // A newer or ambiguous batch invalidates the earlier priority decision.
+      const valid=()=>!closed&&entry.row.validUntil>now()&&isDeepStrictEqual(transfers,readLive())
+      if(!valid())return hold()
+      const result=await attempt(structuredClone(entry.row),valid)
+      if(!['deferred','hold'].includes(result?.status))
+        return {status:result?.status==='accepted'?'accepted':'reconcile'}
+      if(!valid())return hold()
+    }
+    return hold()
+  }
+  function wake(){
+    if(closed)return Promise.resolve(hold())
+    if(running){dirty=true;return running}
+    running=Promise.resolve().then(async()=>{
+      // Collapse event bursts and allow at most one trailing re-read.
+      for(let i=0;i<2;i++){
+        dirty=false
+        const result=await pass()
+        if(closed||result.status!=='hold'||!dirty)return result
+      }
+      return hold()
+    }).catch(()=>({status:'reconcile'})).finally(()=>{running=null})
+    return running
+  }
+  return Object.freeze({
+    wake,
+    tickets:()=>snapshot().map(e=>e.ticket),
+    close(){if(!closed){closed=true;update([])}}
+  })
 }

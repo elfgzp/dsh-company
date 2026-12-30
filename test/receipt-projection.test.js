@@ -97,3 +97,20 @@ test('proof expiry does not suppress the simultaneous deadline of another origin
   app.snapshot()
   assert.equal(observed.at(-1)[0],'deadline')
 })
+
+test('writer preflight is read-only and checks the whole grant, including historical reservation ids',async t=>{
+  const {app,event,db}=await start(t)
+  const grant={domain:'next',operationId:'other',epoch:1,runId:'worker',poolId:'pool',
+    cardId:'second',version:9,reservationId:'new',deviceId:'desk',sessionId:'elsewhere',validUntil:300}
+  assert.equal(app.canBind(grant),true)
+  assert.equal(app.isOccupied('another','draft'),true)
+  for(const change of [{domain:'tile'},{operationId:'step'},{cardId:'tile'},{sessionId:'draft'},
+    {reservationId:'grant'},{epoch:0},{selectionHash:'wrong'}]){
+    assert.equal(app.canBind({...grant,...change}),false)
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM reservations').get().n,1)
+  assert.equal(app.receipt(event(2,{type:'stopped',writerStopped:true,reconciled:true,
+    turn:undefined,startSeq:undefined,toolSeq:undefined})).status,'applied')
+  assert.equal(app.canBind({...grant,domain:'tile'}),true)
+  assert.equal(app.canBind({...grant,reservationId:'grant'}),false)
+})
