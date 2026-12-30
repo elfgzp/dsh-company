@@ -45,7 +45,7 @@ const cached = {
 1. 在预算服务所在主机用 `openHolds(privateDbPath)` 打开机主私有数据库。预算服务事先核对授权、实际模型、读数和倍率。账本不负责授予权限。
 2. `reserve(request, capacity)` 的 request 是[执行命令](receiver.md)去掉 reservationId。外层 poolId 是本次唯一报价编号，selection.poolId 是资金池编号。各窗口的 cost 是实际正消耗量。免费通道也应计算独立用量。capacity 必须为每个计费窗口提供且仅提供一份 windowId、unit、sampledAt、validUntil、remaining 和 reserved。其中 reserved 只计外部占用，可选的 floor 为该单位的保留额。
 3. 在同一写事务中按真实池和窗口扣除外部预占、本账本的未核销数量和本次成本。提供 floor 时，剩余量必须严格大于 floor。窗口不全、单位冲突、换绑、低版本重放或并发占用均拒绝。任一窗口失败，整次回滚。
-4. 成功返回原请求字段、唯一的 reservationId 和 confirmed。去掉 confirmed 后得到 command。重试相同请求不会追加占用。用 `isHeld(command)` 确认仍在有效期内。用 `reserved(poolId,windowId,unit)` 看累计占用，返回 null 表示不可核实。
-5. 过期阻止继续使用，但仍要核实是否已消费。预算方拿到原写者停写、独立核销及更新的余额后，调用 `settle(command,{writerStopped:true,reconciled:true})`。相同凭据只能成功一次。保留去重记录，最后调用 `close()`。
+4. 成功返回原请求字段、唯一的 reservationId 和 confirmed。去掉 confirmed 后得到 command。重试相同请求不会追加占用。需要按授权范围隔离时，在第三个参数中提供 `scope` 和 `requestedUntil`。前者绑定项目和岗位等范围，后者是按资源期限缩短前的原请求截止时间。使用 `recover(originalRequest,scope)` 找回原命令，重新核验授权及余额后才可复用，不能延长原期限。用 `isHeld(command,scope)` 确认仍在有效期内。用 `reserved(poolId,windowId,unit)` 看累计占用，返回 null 表示不可核实。
+5. 过期阻止继续使用，但仍要核实是否已消费。预算方拿到原写者停写、独立核销及更新的余额后，调用 `settle(command,{writerStopped:true,reconciled:true,accountedAt})`。`accountedAt` 是严格晚于预占且不晚于当前的毫秒时间。旧版无时间基准的记录保持占用，需由原预算方独立对账。相同凭据只能成功一次。保留去重记录，最后调用 `close()`。
 
 运行 `node --test test/holds.test.js` 验证并发连接、重启、跨设备共享、多窗口回滚、保留额和核销。

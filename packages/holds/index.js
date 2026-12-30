@@ -74,12 +74,19 @@ export function openHolds(path, {now=Date.now}={}) {
     CREATE UNIQUE INDEX IF NOT EXISTS held_card ON holds(card) WHERE settled=0;
     CREATE UNIQUE INDEX IF NOT EXISTS held_domain ON holds(domain) WHERE settled=0;
     CREATE UNIQUE INDEX IF NOT EXISTS held_session ON holds(session) WHERE settled=0;
+    CREATE TABLE IF NOT EXISTS hold_basis (
+      fingerprint TEXT PRIMARY KEY REFERENCES holds(fingerprint), original TEXT NOT NULL UNIQUE,
+      scope TEXT NOT NULL, issued INTEGER NOT NULL, deadline INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS costs (
       fingerprint TEXT NOT NULL REFERENCES holds(fingerprint),
       pool TEXT NOT NULL, window TEXT NOT NULL, unit TEXT NOT NULL, cost TEXT NOT NULL,
       PRIMARY KEY (pool,window,fingerprint)
     )`)
   const find = db.prepare('SELECT fingerprint,salt,settled FROM holds WHERE fingerprint=?')
+  const basis = db.prepare('SELECT * FROM hold_basis WHERE fingerprint=?')
+  const prior = db.prepare('SELECT * FROM hold_basis WHERE original=?')
+  const pin = db.prepare('INSERT INTO hold_basis VALUES (?,?,?,?,?)')
   const insert = db.prepare(`INSERT INTO holds
     (fingerprint,salt,operation,epoch,card,version,run,quote,domain,session)
     SELECT :fingerprint,:salt,:operation,:epoch,:card,:version,:run,:quote,:domain,:session
@@ -90,22 +97,31 @@ export function openHolds(path, {now=Date.now}={}) {
   const costs = db.prepare('SELECT cost,unit FROM costs JOIN holds USING(fingerprint) WHERE pool=? AND window=? AND settled=0')
   let closed = false, writing = false
 
-  function reserve(request,capacity) {
+  function reserve(request,capacity,{scope=null,requestedUntil=request?.validUntil}={}) {
     if (closed || writing) return null
     writing = true
     try {
       const fingerprint = identity(request)
       if (!fingerprint) return null
+      if ((scope!==null && !named(scope)) || !positive(requestedUntil) || requestedUntil<request.validUntil) return null
       const job = structuredClone(request)
+      const original = identity({...job,validUntil:requestedUntil})
       db.exec('BEGIN IMMEDIATE')
       let row = find.get(fingerprint)
-      if (row?.settled || !available(job,capacity,now())) throw Error('Expired or retired')
+      const at = now()
+      if (row) {
+        const first = basis.get(fingerprint)
+        if (!first || first.original!==original || first.scope!==digest(scope) || first.issued>at)
+          throw Error('Changed request')
+      }
+      if (row?.settled || !available(job,capacity,at)) throw Error('Expired or retired')
       if (!row) {
         row = {fingerprint,salt:randomUUID()}
         const result = insert.run({...row,operation:digest(job.operationId),epoch:job.epoch,
           card:digest(job.cardId),version:job.version,run:digest(job.runId),quote:digest(job.poolId),
           domain:digest(job.domain),session:digest(job.sessionId)})
         if (!result.changes) throw Error('Stale generation')
+        pin.run(fingerprint,original,digest(scope),at,job.validUntil)
         for (const w of job.selection.windows)
           charge.run(fingerprint,digest(job.selection.poolId),digest(w.windowId),digest(w.unit),String(w.cost))
       }
@@ -150,19 +166,43 @@ export function openHolds(path, {now=Date.now}={}) {
     if (!row || row.settled || command.reservationId!==ticket(row)) return null
     return row
   }
-  function isHeld(command) {
-    try { return !!match(command,true) } catch { return false }
+  function isHeld(command,scope=null) {
+    try {
+      const row = match(command,true)
+      if (!row || (scope!==null && !named(scope))) return false
+      const first = basis.get(row.fingerprint)
+      return first?.scope===digest(scope) && first.issued<=now()
+    } catch { return false }
+  }
+  // An issuer may restart before it receives the first receipt. Recover the
+  // original, shorter deadline. A new sample never extends this reservation.
+  function recover(request,scope=null) {
+    try {
+      if (closed || writing) return null
+      const original = identity(request)
+      if (!original) return null
+      const first = prior.get(original)
+      if (!first || first.scope!==digest(scope)) return null
+      const row = find.get(first.fingerprint)
+      if (!row || row.settled) return null
+      const command = {...structuredClone(request),validUntil:first.deadline,reservationId:ticket(row)}
+      return isHeld(command,scope) ? command : null
+    } catch { return null }
   }
   function settle(command,proof) {
     try {
       if (proof?.writerStopped!==true || proof.reconciled!==true) return false
       const row = match(command,false)
-      return !!row && release.run(row.fingerprint).changes===1
+      if (!row) return false
+      const first = basis.get(row.fingerprint)
+      const at = now(), billed = proof.accountedAt
+      if (!first || !time(at) || !positive(billed) || billed<=first.issued || billed>at) return false
+      return release.run(row.fingerprint).changes===1
     } catch { return false }
   }
   function close() {
     if (!closed) db.close()
     closed = true
   }
-  return Object.freeze({reserve,isHeld,reserved,settle,close})
+  return Object.freeze({reserve,recover,isHeld,reserved,settle,close})
 }

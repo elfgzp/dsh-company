@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openHolds } from '../packages/holds/index.js'
 
-const proof = {writerStopped:true, reconciled:true}
+const proof = {writerStopped:true, reconciled:true,accountedAt:101}
 const pool = 'shared-allowance'
 const request = (n = 1, cost = 4) => ({
   operationId:'operation-'+n, epoch:1, version:1, cardId:'task-'+n,
@@ -125,7 +125,8 @@ test('expiry blocks signing but leaves capacity locked until exact stop and reco
 })
 
 test('full route identity ignores object key order and rejects extra or malformed fields', t => {
-  const db = book(t)
+  let at=100
+  const db = book(t,":memory:",()=>at)
   const job = request()
   const {selection}=job
   const [w]=selection.windows
@@ -144,6 +145,7 @@ test('full route identity ignores object key order and rejects extra or malforme
   const command={reservationId:grant.reservationId,...reordered}
   assert.equal(db.isHeld(grant),false)
   assert.equal(db.isHeld(command),true)
+  at++
   assert.equal(db.settle({...command,confirmed:true},proof),false)
   assert.equal(db.settle(command,proof),true)
   assert.equal(db.reserve(job,capacity()),null)
@@ -185,4 +187,31 @@ test('reentry and a second writer cannot roll back or steal an open reservation'
   assert.equal(peer,null)
   assert.equal(second.reserved(pool,'week','points'),7)
   assert.equal(second.reserve(request(2),capacity()),null)
+})
+
+test('settlement cannot predate a reservation or use a reading from the same tick', t => {
+  let at=100
+  const db=book(t,':memory:',()=>at)
+  const job=request()
+  const command={...job,reservationId:db.reserve(job,capacity()).reservationId}
+  at=110
+  for(const accountedAt of [undefined,99,100,111,NaN])
+    assert.equal(db.settle(command,{...proof,accountedAt}),false)
+  assert.equal(db.settle(command,{...proof,accountedAt:105}),true)
+})
+
+test('recovery binds the exact original request, scope and first deadline across connections', t=>{
+  const dir=mkdtempSync(join(tmpdir(),'holds-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const path=join(dir,'holds.db')
+  const db=book(t,path), other=book(t,path), job=request()
+  const context={scope:'only-team',requestedUntil:190}
+  const {confirmed,...command}=db.reserve(job,capacity(),context)
+  const input={...job,validUntil:190}
+  assert.deepEqual(other.recover(input,context.scope),command)
+  assert.equal(other.recover(job,context.scope),null)
+  assert.equal(other.recover(input,'new-team'),null)
+  assert.equal(other.isHeld(command,'new-team'),false)
+  assert.equal(other.reserve(job,capacity(),{...context,scope:'other'}),null)
+  assert.equal(readFileSync(path).includes(context.scope),false)
 })
