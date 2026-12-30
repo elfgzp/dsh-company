@@ -380,6 +380,26 @@ const sheet = el('sheet')
 let view = 'board'
 let current = null
 let jumping
+let hostOrigin
+function restoreSelection(ref, saved) {
+  if (!saved || !['board','inbox','trace'].includes(saved.view)) return
+  const matches = details.filter(d => d.querySelector('.open-session')?.dataset.sessionRef === ref)
+  if (matches.length !== 1) return
+  const item = matches[0]
+  const option = [...project.options].find(o => o.textContent === saved.project)
+  const tab = tabs.find(t => t.dataset.view === saved.view)
+  if (!tab || !option || ![...statusFilter.options].some(o => o.value === saved.status)) return
+  tab.click()
+  project.value = option.value
+  statusFilter.value = saved.status
+  query.value = saved.query
+  refresh()
+  const list = view === 'trace' ? events : rows
+  const row = list.find(r => !r.hidden && r.dataset.index === item.dataset.index)
+  if (!row) { resetFilters(); return }
+  select(row, true)
+  row.scrollIntoView({block:'nearest'})
+}
 function finishJump(message) {
   if (!jumping) return
   clearTimeout(jumping.timeout)
@@ -398,8 +418,10 @@ window.addEventListener('message', event => {
   if (event.source !== parent || parent === window) return
   const data = event.data
   if (data?.type === 'company:theme' && ['light','dark'].includes(data.theme)) {
+    hostOrigin = event.origin
     document.documentElement.dataset.theme = data.theme
   }
+  if (data?.type === 'company:restore' && event.origin === hostOrigin) restoreSelection(data.ref, data.selection)
   if (jumping && data?.type === 'company:result' && data.ref === jumping.ref) {
     finishJump(data.message)
   } else if (data?.type === 'company:result' && data.message && current) {
@@ -431,7 +453,10 @@ for (const button of document.querySelectorAll('.open-session')) {
       status.textContent = '连接超时，请检查设备后重试'
       status.classList.add('warning')
     },90000)}
-    parent.postMessage({type:'company:session',ref},'*')
+    const selection = hostOrigin && hostOrigin !== 'null' ? {
+      view, status:statusFilter.value, project:project.selectedOptions[0].textContent, query:query.value
+    } : null
+    parent.postMessage({type:'company:session',ref,selection},selection ? hostOrigin : '*')
   })
 }
 
@@ -605,9 +630,9 @@ article h2{margin:12px 0 5px;font-size:19px}
 dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:10px 20px;align-items:baseline}
 .section{padding:16px 0;border-top:1px solid var(--line);margin-top:18px;font-size:15px}
 ol{list-style:none;padding:0 0 0 5px}
-li{position:relative;border-left:1px solid #c9deda;padding:0 0 17px 17px}
-li:last-child{border-color:transparent;padding-bottom:0}
-li:before{width:8px;height:8px;position:absolute;left:-4.5px;top:7px;background:var(--mint);border-radius:50%;content:""}
+ol li{position:relative;border-left:1px solid #c9deda;padding:0 0 17px 17px}
+ol li:last-child{border-color:transparent;padding-bottom:0}
+ol li:before{width:8px;height:8px;position:absolute;left:-4.5px;top:7px;background:var(--mint);border-radius:50%;content:""}
 li .note,.decision{margin-top:5px;color:var(--muted)}
 .event b,li b{color:var(--mint)}
 .event .title,.decision{display:block}
@@ -626,14 +651,17 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 .catalog h3{padding-top:12px;font-size:15px}
 .catalog summary{cursor:pointer;font-weight:600;padding:12px 0;font-size:15px}
 .catalog summary::marker{color:var(--mint)}
-.catalog summary span{font-weight:400;margin-left:6px}
+.catalog summary span{font-weight:400;margin-left:6px;display:inline-block;max-width:calc(100% - 6px)}
+.catalog summary:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
+@media(max-width:480px){.catalog summary .cooldown{display:block;margin:4px 0 0 1.25em}}
 .catalog p{padding-bottom:12px}
 .catalog details{border-top:1px solid var(--line)}
 .catalog ul{list-style:none;padding:0;margin:0 0 10px}
 .catalog li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,30%);gap:4px 12px;padding:7px 10px}
 .catalog li:nth-child(odd){background:var(--wash);border-radius:7px}
 .catalog li span:nth-child(2){text-align:right}
-.catalog .cooldown{grid-column:1/-1;color:#96521b;font-size:13px}
+.catalog .cooldown{grid-column:1/-1;color:#96521b;color:light-dark(#96521b,#ffb581);font-size:13px}
+.catalog .cooldown time{color:inherit}
 .resource-title{padding:18px 21px}
 .resource-title svg{color:var(--mint)}
 #resources article{border-top:1px solid var(--line)}
@@ -720,7 +748,7 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
   input,select{border-color:var(--field)}
   input::placeholder{color:var(--muted);opacity:1}
   button:focus-visible,input:focus-visible,select:focus-visible{outline-color:var(--mint)}
-  li:not(:last-child){border-color:light-dark(#c9deda,#3b5d5c)}
+  ol li:not(:last-child){border-color:light-dark(#c9deda,#3b5d5c)}
   #sheet::backdrop{background:light-dark(#0f233c66,#02070dc2)}
   @media(hover:hover){
     .row:hover,#metrics button:hover{background-color:var(--hover)}

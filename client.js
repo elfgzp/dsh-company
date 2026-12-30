@@ -13,7 +13,20 @@ window.__ModuleLoader__.load({
     const changed = '会话关联已变化或失效，请刷新快照后重试'
     const offline = '设备离线或连接已变化，请检查跨机连接后重试'
     const failure = '未能打开会话，请检查设备和访问权限'
-    let host, catalog
+    let host, catalog, back, expiry
+    // DSH unmounts the panel on local navigation. Keep one transient selection
+    // in this plugin instance only. A different task binding cannot restore it.
+    function remember(job) {
+      clearTimeout(expiry)
+      back = { type:'company:restore', ref:job.ref, selection:job.selection }
+      expiry = setTimeout(() => { back = null }, 300000)
+    }
+    function restore(frame) {
+      if (!back) return
+      clearTimeout(expiry)
+      frame.contentWindow?.postMessage(back, '*')
+      back = null
+    }
 
     function getBoard(headers, signal) {
       const transport = globalThis.__DSH_TRANSPORT__
@@ -58,7 +71,11 @@ window.__ModuleLoader__.load({
         if (active !== job) return
         const { deviceId, instance, workspaceId, sessionId, local } = target
         if (![deviceId, workspaceId, sessionId].every(validId)) return stop(changed)
-        if (local === true) return stop(openLocal(target) ? '' : changed)
+        if (local === true) {
+          if (!openLocal(target)) return stop(changed)
+          remember(job)
+          return stop()
+        }
         if (local !== false || !validRef(instance)) return stop(changed)
         if (!['http:','https:'].includes(location.protocol) && location.origin !== 'dsh-app://app')
           return stop('请在 DSH Web 看板打开跨机会话')
@@ -88,7 +105,7 @@ window.__ModuleLoader__.load({
         if (event.origin === 'null' && event.source === board.contentWindow && validRef(data?.ref)) {
           if (data.type === 'company:cancel' && active?.ref === data.ref && !active.opened) stop('', false)
           if (data.type !== 'company:session' || active) return
-          const job = active = { ref:data.ref, controller:new AbortController() }
+          const job = active = { ref:data.ref, selection:data.selection, controller:new AbortController() }
           job.timer = setTimeout(() => stop('连接超时，请检查设备后重试'), 85000)
           open(job).catch(() => { if (active === job) stop(failure) })
           return
@@ -99,6 +116,14 @@ window.__ModuleLoader__.load({
         const {frame, nonce, deviceId, instance, workspaceId, sessionId} = job
         if (data?.type === 'relay-native-error' && (!data.nonce || data.nonce === nonce))
           return stop(data.code === 'OFFLINE' ? offline : changed)
+        if (data?.type === 'relay-native-navigated') {
+          if (!job.opened || data.nonce !== nonce) return
+          if (data.target !== deviceId || data.instance !== instance || data.previous !== sessionId ||
+              data.previousWorkspaceId !== workspaceId) return stop(changed)
+          if (data.workspaceId !== workspaceId || data.sessionId !== sessionId)
+            return stop('已离开原会话，已返回看板。可重新打开这张卡的会话。')
+          return
+        }
         if (!['relay-native-ready','relay-native-opened'].includes(data?.type)) return
         if (data.target !== deviceId || data.instance !== instance) return stop(offline)
         if (data.type === 'relay-native-ready') {
@@ -140,17 +165,24 @@ window.__ModuleLoader__.load({
         return () => observer.disconnect()
       }, [])
       React.useEffect(() => {
-        let current = true
+        const controller = new AbortController()
+        const { signal } = controller
+        const timer = setTimeout(() => {
+          controller.abort()
+          setError('看板读取超时，请刷新快照重试。')
+        }, 20000)
         async function load() {
-          const response = await getBoard()
+          const response = await getBoard(undefined, signal)
+          if (signal.aborted) return
+          if (response.status === 401 || response.status === 403) setHtml('')
           if (response.status !== 200) throw new Error('Unavailable')
           const page = await response.text()
-          if (current) { setHtml(page); setError('') }
+          if (!signal.aborted) { setHtml(page); setError('') }
         }
         load().catch(() => {
-          if (current) { setHtml(''); setError('无法读取看板，请检查机主权限和数据来源。') }
-        })
-        return () => { current = false }
+          if (!signal.aborted) setError('无法读取看板，请检查机主权限和数据来源。')
+        }).finally(() => clearTimeout(timer))
+        return () => { clearTimeout(timer); controller.abort() }
       }, [version])
       React.useLayoutEffect(() => {
         if (!html) return
@@ -171,7 +203,9 @@ window.__ModuleLoader__.load({
             if (!device) refresh()
           } }, device ? '‹ 返回看板' : '刷新快照'),
           device && h('b', { style:{overflowWrap:'anywhere'} }, device)),
-        html ? h('iframe', { ref:board, title:'一人公司', sandbox:'allow-scripts', srcDoc:html, onLoad:syncTheme,
+        html && error && !device && h('div', {role:'status',style:{padding:'4px 3%',fontSize:13}},
+          error + ' 仍显示上次快照。'),
+        html ? h('iframe', { ref:board, title:'一人公司', sandbox:'allow-scripts', srcDoc:html, onLoad:event => { syncTheme(); restore(event.currentTarget) },
           style:{ width:'100%', minHeight:0, border:0, flex:1, display:device ? 'none' : 'block' } })
           : h('p', { role:'status' }, error || '正在读取看板…'),
         h('div', { ref:mount, style:{ flex:1, minHeight:0, display:device ? 'block' : 'none' } }))
