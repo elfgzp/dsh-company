@@ -64,7 +64,7 @@ function storage(dir) {
   } catch (error) { db.close(); throw error }
 }
 
-function placement(ctx, workspaceId, sessionId) {
+export function placement(ctx, workspaceId, sessionId) {
   const registry = ctx.workspaceRegistry
   const spaces = registry.list()
   if (!Array.isArray(spaces) || !Array.isArray(registry.archivedSessionIds) ||
@@ -80,7 +80,7 @@ function placement(ctx, workspaceId, sessionId) {
       members[0].sessionIds.filter(id => id === sessionId).length !== 1) return 'conflict'
 }
 
-async function bounded(fn, ms) {
+export async function bounded(fn, ms) {
   const abort = new AbortController()
   let timer
   const timeout = new Promise((_, reject) => {

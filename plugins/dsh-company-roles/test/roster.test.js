@@ -25,7 +25,8 @@ test('enrollment requires a private roster tied to this device and release',t=>{
 })
 
 import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,symlinkSync,unlinkSync} from 'node:fs'
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
+import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {apply} from '../index.js'
 
@@ -62,7 +63,7 @@ function fixture(t){
    effect(fn){disposers.push(fn())},on(){return ()=>{}},reflect:{provide(){return ()=>{}}}}
  return {dir,device,request,host,created,spaces,grant,file,registry:host.workspaceRegistry,
    directory:join(dir,'workspaces',createHash('sha256').update(JSON.stringify(['Demo','Reviewer'])).digest('hex')),
-   start:()=>apply(host),emit:()=>{for(const fn of listeners)fn()},
+   start:()=>apply(host),stop:()=>disposers.pop()(),listeners,emit:()=>{for(const fn of listeners)fn()},
    enroll:(obj=request,mode=0o600)=>writeFileSync(grant,JSON.stringify(obj),{mode})}
 }
 async function expectFile(file){
@@ -198,4 +199,264 @@ test('a different or busy registry entry is not adopted by path or title',async 
  f.enroll();f.start();await sleep(25)
  assert.equal(f.created.length,1)
  assert(!existsSync(f.file))
+})
+
+const digest=b=>createHash('sha256').update(b).digest('hex')
+async function previous(t){
+ const f=fixture(t)
+ f.enroll()
+ f.start()
+ await expectFile(f.file)
+ f.stop()
+ const old={...f.device},sqlite=join(f.dir,'slots.sqlite')
+ const calls={writes:0,states:0}
+ const forbidden=()=>{calls.writes++;throw Error('unexpected mutation')}
+ f.registry.list=()=>f.spaces
+ f.registry.archivedSessionIds=[]
+ f.host.permissionPresets={resolve:()=>({sandbox:'read-only'}),current:()=> 'read-only',set:forbidden}
+ const agents=f.host.agents=new Map()
+ f.host.sessionController={create:forbidden,rename:forbidden,activate:forbidden,resolveAgent:forbidden,prompt:forbidden,
+  async state({sessionId}){
+   calls.states++
+   await f.wait?.()
+   return {active:true,sessionId,running:false,queue:[],pendingInput:[],cursor:0}
+  }}
+ const bindings=readRoster(f.dir,old)
+ const db=new DatabaseSync(sqlite)
+ try{
+  for(const [i,b] of bindings.entries()){
+   const id='session-'+randomUUID()
+   f.spaces[i].sessionIds.push(id)
+   agents.set(id,{id,session:{id},status:'idle',inbox:{nextTurn:[],nextStep:[]}})
+   const key=digest(JSON.stringify([old.deviceId,b.project,b.role,b.workspaceId]))
+   db.prepare('INSERT INTO slots VALUES(?,?,1)').run(key,id)
+  }
+ }finally{db.close()}
+ const pins=()=>({release:old.release,roster:digest(readFileSync(f.file)),slots:digest(readFileSync(sqlite))})
+ Object.assign(f.device,{release:'b'.repeat(64),canCreate:false,carry:pins()})
+ f.host.companyResources.demand=()=>({release:f.device.release,rows:bindings.map((b,i)=>({
+  project:b.project,reviewRole:b.role,id:'work-'+i,status:'todo',version:1,priority:5-i}))})
+ f.host.reflect.provide=(_,service)=>{f.service=service;return ()=>{}}
+ t.after(()=>assert.equal(calls.writes,0))
+ return Object.assign(f,{old,sqlite,pins,bindings,agents,calls,read:()=>readRoster(f.dir,f.device)})
+}
+
+test('carry pins every automatic binding to its existing ready session on a different release',async t=>{
+ const f=await previous(t)
+ const before=f.pins()
+ assert.deepEqual(f.read(),f.bindings.map((b,i)=>({...b,allowCreate:false,sessionId:f.spaces[i].sessionIds[0]})))
+ assert.deepEqual(f.pins(),before)
+ assert.deepEqual(readRoster(f.dir,f.old),f.bindings)
+ assert.throws(()=>readRoster(f.dir,{...f.device,carry:undefined}))
+ assert.throws(()=>readRoster(f.dir,{...f.device,release:f.old.release}))
+ assert.throws(()=>readRoster(f.dir,{...f.device,deviceId:'other'}))
+ for(const canCreate of [null,true,0,undefined])assert.throws(()=>readRoster(f.dir,{...f.device,canCreate}))
+ for(const carry of [null,{}, {...before,other:1},{...before,release:'c'.repeat(64)},
+    {...before,roster:'0'.repeat(64)},{...before,slots:'0'.repeat(64)},
+    {...before,[Symbol('other')]:true},Object.create(before)]){
+  assert.throws(()=>readRoster(f.dir,{...f.device,carry}))
+ }
+})
+test('a manual roster or any supplied carry, even on the current release, cannot bypass enrollment',async t=>{
+ const f=fixture(t)
+ const data={...f.request,bindings:[{...f.request.positions[0],workspaceId:'manual'}]}
+ writeFileSync(f.file,JSON.stringify(data),{mode:0o600})
+ f.device.carry={release:'b'.repeat(64),roster:digest(readFileSync(f.file)),slots:'f'.repeat(64)}
+ assert.throws(()=>readRoster(f.dir,f.device))
+ unlinkSync(f.file)
+ f.enroll();f.start();f.emit()
+ await sleep(30)
+ assert.equal(f.created.length,0)
+})
+test('revocation during workspace creation stops automatic enrollment if carry becomes present',async t=>{
+ const f=fixture(t)
+ const create=f.registry.create
+ f.registry.create=async(...args)=>{const space=await create(...args);f.device.carry={};return space}
+ f.enroll();f.start()
+ await sleep(30)
+ assert.equal(f.created.length,1)
+ assert(!existsSync(f.file))
+})
+test('the original roster bytes, enrollment, directory receipts, pin and rollback state must all agree',async t=>{
+ const f=await previous(t)
+ assert.equal(f.read().length,2)
+ for(const path of [f.file,f.grant,f.directory+'.json',join(f.dir,'slots.pin'),
+  join(f.dir,'workspaces','published-'+JSON.parse(readFileSync(f.file)).enrollment)]){
+  const original=readFileSync(path)
+  writeFileSync(path,'{}')
+  assert.throws(f.read)
+  writeFileSync(path,original)
+  assert.equal(f.read().length,2)
+ }
+ for(const suffix of ['-journal','-wal','-shm']){
+  const path=f.sqlite+suffix
+  writeFileSync(path,'',{mode:0o600})
+  assert.throws(f.read)
+  unlinkSync(path)
+ }
+ renameSync(f.directory,f.directory+'-retained')
+ mkdirSync(f.directory,{mode:0o700})
+ assert.throws(f.read)
+})
+test('a new digest cannot authorize unready, missing, duplicate, extra or unrelated slots',async t=>{
+ for(const sql of ['UPDATE slots SET ready=0 WHERE rowid=1','DELETE FROM slots WHERE rowid=1',
+  "UPDATE slots SET slot='unrelated' WHERE rowid=1",
+  "INSERT INTO slots VALUES('other','other',1)",
+  'CREATE TABLE duplicate AS SELECT slot,(SELECT session FROM slots LIMIT 1) AS session,ready FROM slots; DROP TABLE slots; ALTER TABLE duplicate RENAME TO slots']){
+  const f=await previous(t)
+  const db=new DatabaseSync(f.sqlite)
+  try{db.exec(sql)}finally{db.close()}
+  f.device.carry=f.pins()
+  assert.throws(f.read)
+ }
+})
+test('carry survives restart without activating offline agents and coalesces repeated refreshes',async t=>{
+ const f=await previous(t)
+ const [id,agent]=f.agents.entries().next().value
+ f.agents.delete(id)
+ f.start()
+ await f.service.refresh()
+ assert.equal(await f.service.probe('Demo','Reviewer'),'offline')
+ assert.equal(f.service.candidates().length,1)
+ f.agents.set(id,agent)
+ const before=f.calls.states
+ await Promise.all(Array.from({length:20},()=>f.service.refresh()))
+ assert.equal(f.calls.states-before,2)
+ const offers=f.service.candidates()
+ assert.equal(offers.length,2)
+ assert.equal(offers[0].sessionId,id)
+ assert.equal(offers[0].release,f.device.release)
+ assert.equal(await f.service.verify(offers[0]),true)
+ assert.deepEqual(f.device.carry,f.pins())
+ f.stop()
+ assert.equal(f.listeners.size,0)
+})
+test('an in-flight check cannot survive withdrawal or silently rebind a changed slot',async t=>{
+ const f=await previous(t)
+ f.start()
+ assert.equal(await f.service.refresh(),true)
+ let resume,enter
+ const entered=new Promise(resolve=>{enter=resolve})
+ f.wait=()=>new Promise(resolve=>{resume=resolve;enter()})
+ const inflight=f.service.probe('Demo','Reviewer')
+ await entered
+ const db=new DatabaseSync(f.sqlite)
+ try{db.exec('DELETE FROM slots WHERE rowid=2')}finally{db.close()}
+ f.wait=null
+ resume()
+ assert.notEqual(await inflight,'idle')
+ assert.deepEqual(f.service.candidates(),[])
+ assert.equal(await f.service.refresh(),false)
+ const after=new DatabaseSync(f.sqlite,{readOnly:true})
+ try{assert.equal(after.prepare('SELECT COUNT(*) AS n FROM slots').get().n,1)}finally{after.close()}
+})
+test('a checkpointed WAL database must not recreate auxiliary files during read-only validation',async t=>{
+ const f=await previous(t)
+ const db=new DatabaseSync(f.sqlite)
+ try{db.exec('PRAGMA journal_mode=WAL')}finally{db.close()}
+ const clean=()=>assert(!['-wal','-shm','-journal'].some(x=>existsSync(f.sqlite+x)))
+ clean()
+ f.device.carry=f.pins()
+ assert.throws(f.read)
+ clean()
+})
+test('a changed release or withdrawn grant cannot keep an old offer alive',async t=>{
+ const f=await previous(t)
+ f.start()
+ assert.equal(await f.service.refresh(),true)
+ const [offer]=f.service.candidates()
+ assert(offer)
+ const demand=f.host.companyResources.demand
+ f.host.companyResources.demand=()=>({...demand(),release:f.old.release})
+ assert.deepEqual(f.service.candidates(),[])
+ f.host.companyResources.demand=demand
+ f.wait=()=>{delete f.device.carry}
+ assert.equal(await f.service.verify(offer),false)
+ assert.deepEqual(f.service.candidates(),[])
+ assert.equal(f.created.length,2)
+})
+
+function dormant(f){
+ const [id,agent]=f.agents.entries().next().value
+ f.agents.delete(id)
+ const {project,role}=f.bindings[0]
+ const header={id,cwd:join(f.dir,'workspaces',digest(JSON.stringify([project,role]))),delegationDepth:0,isSeeded:false}
+ const events=['permission/preset','sandbox/mode','approval/policy','team/mode','permission/preset','sandbox/mode',
+   'approval/policy','session/title'].map((type,seq)=>({type,seq,data:{}}))
+ events[4].data={preset:'read-only'}
+ events[5].data={mode:'read-only'}
+ events[6].data={policy:'ask'}
+ events[7].data={source:{kind:'user'},title:project+' · '+role,messageSeqs:[]}
+ const sample={source:'prepared',header,events,cursor:7,persistedEventCount:8,inheritedEventCount:0,
+   data:{async readEvents(){return events}},[Symbol.dispose](){}}
+ const cold={active:false,cursor:7,running:false,queue:null,pendingInput:[]}
+ const info={count:0}
+ const ordinary=f.host.sessionController.state
+ f.host.sessionController.state=async v=>v.sessionId===id&&!f.agents.has(id)?cold:ordinary(v)
+ f.host.sessionQuery={observeSession:async target=>{assert.equal(target,id);return sample}}
+ f.host.sessionController.resolveAgent=async target=>{
+   assert.equal(target,id)
+   info.count++
+   f.agents.set(id,agent)
+   return {agent}
+ }
+ return {id,agent,header,events,sample,cold,info}
+}
+test('a persisted untouched read-only role reopens by pinned id exactly once, then checks both live queues',async t=>{
+ const f=await previous(t)
+ const v=dormant(f)
+ v.agent.inbox.nextTurn.push({id:'already queued'})
+ f.start()
+ await Promise.all(Array.from({length:6},()=>f.service.refresh()))
+ assert.equal(v.info.count,1)
+ assert.equal(await f.service.probe('Demo','Reviewer'),'busy')
+ assert.equal(f.service.candidates().length,1)
+ v.agent.inbox.nextTurn.length=0
+ await f.service.refresh()
+ assert.equal(f.service.candidates()[0].sessionId,v.id)
+ assert.equal(v.info.count,1)
+})
+test('never reopen any archived, touched, queued, edited or unproven session',async t=>{
+ for(const edit of [
+   v=>v.header.id='another',v=>v.header.cwd='/other',v=>v.sample.source='live',v=>v.cold.pendingInput.push({}),
+   v=>v.cold.running=true,v=>v.cold.cursor++,v=>v.sample.persistedEventCount--,v=>v.sample.inheritedEventCount++,
+   v=>v.events[0].type='agent/inbox/spliced',v=>v.events[4].data.preset='other',v=>v.events[7].data.title='changed',
+   v=>v.events.push({seq:8,type:'user/message'}),(v,f)=>f.registry.archivedSessionIds.push(v.id)
+ ]){
+  const f=await previous(t)
+  const v=dormant(f)
+  edit(v,f)
+  f.start()
+  await f.service.refresh()
+  assert.equal(v.info.count,0)
+  assert(!f.service.candidates().some(x=>x.sessionId===v.id))
+  f.stop()
+ }
+})
+test('compact initialization inherits ask when the read-only preset leaves it unchanged',async t=>{
+ const f=await previous(t)
+ const v=dormant(f)
+ v.events[2].data={policy:'ask'}
+ v.events.splice(6,1)
+ v.events.splice(3,1)
+ v.events.forEach((e,i)=>e.seq=i)
+ v.sample.persistedEventCount=6
+ v.cold.cursor=v.sample.cursor=5
+ f.start()
+ await f.service.refresh()
+ assert.equal(v.info.count,1)
+ assert.equal(f.service.candidates().length,2)
+})
+test('recovery does not retry an uncertain open or continue after revocation',async t=>{
+ for(const revoke of [true,false]){
+   const f=await previous(t)
+   const v=dormant(f)
+   if(revoke)v.sample.data.readEvents=async()=>{delete f.device.carry;return v.events}
+   f.host.sessionController.resolveAgent=async()=>{v.info.count++;throw Error('unknown result')}
+   f.start()
+   for(let i=0;i<3;i++)await f.service.refresh()
+   assert.equal(v.info.count,revoke?0:1)
+   assert(!f.service.candidates().some(c=>c.sessionId===v.id))
+   f.stop()
+ }
 })
