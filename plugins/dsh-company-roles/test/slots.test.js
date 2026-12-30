@@ -1,0 +1,236 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { chmodSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openSlots } from '../slots.js'
+
+const role = { project: 'demo', role: 'review', workspaceId: 'work' }
+const create = { ...role, allowCreate: true, title: 'Demo review' }
+function fixture(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'role-slots-')))
+  const opens = [], spaces = [{ id: 'work', sessionIds: [] }, { id: 'other', sessionIds: [] }]
+  const agents = new Map()
+  const calls = { create: [], rename: [], set: [], unexpected: 0 }
+  const forbidden = () => { calls.unexpected++; throw Error('unexpected command') }
+  const f = { calls, dir, agents, spaces }
+  f.seed = (id, workspaceId = 'work') => {
+    const agent = { id, session: { id, preset: 'read-only' }, status: 'idle',
+      inbox: { nextTurn: [], nextStep: [] }, followup: forbidden, steer: forbidden, inject: forbidden,
+      state: { active: true, running: false, queue: [], pendingInput: [], cursor: 1 } }
+    agents.set(id, agent)
+    spaces.find(s => s.id === workspaceId).sessionIds.push(id)
+    return agent
+  }
+  const ctx = f.ctx = {
+    agents, workspaceRegistry: { list: () => spaces, archivedSessionIds: [] },
+    permissionPresets: {
+      current: s => s.preset, resolve: () => ({ sandbox: 'read-only' }),
+      set: (s, preset) => { calls.set.push(s.id); s.preset = preset }
+    },
+    sessionController: {
+      async create(input) {
+        calls.create.push(input)
+        await f.beforeCreate?.(input)
+        const { sessionId, workspaceId } = input
+        f.seed(sessionId, workspaceId).session.preset = 'default'
+        return { sessionId }
+      },
+      async rename(input) {
+        calls.rename.push(input)
+        await f.beforeRename?.()
+        return { title: input.title, seq: 2 }
+      },
+      async state({ sessionId }, signal) {
+        assert.ok(signal instanceof AbortSignal)
+        const state = agents.get(sessionId)?.state
+        await f.duringState?.()
+        return state
+      },
+      resolveAgent: forbidden, prompt: forbidden, selectModel: forbidden
+    }
+  }
+  f.open = (deviceId = 'local') => {
+    const store = openSlots(ctx, { dir, deviceId })
+    opens.push(store)
+    return store
+  }
+  t.after(() => {
+    for (const store of opens) store.close()
+    rmSync(dir, { force: true, recursive: true })
+    assert.equal(calls.unexpected, 0)
+  })
+  return f
+}
+
+test('never adopts a personal session or creates without explicit opt-in', async t => {
+  const f = fixture(t), store = f.open()
+  f.seed('personal')
+  assert.deepEqual(await store.resolve(role), { state: 'unbound', created: false })
+  for (const bad of [{ ...role, allowCreate: 1 }, { ...create, sessionId: '' },
+    { ...create, role: ' ' }, { ...create, prompt: 'unapproved' }, { ...create, title: 'bad\nname' }]) {
+    assert.equal((await store.resolve(bad)).state, 'conflict')
+  }
+  assert.equal(f.calls.create.length, 0)
+  assert.equal(f.calls.rename.length, 0)
+  assert.equal(f.calls.set.length, 0)
+})
+
+test('one durable claim for two concurrent owners, one real create and no replacement across restart', async t => {
+  const f = fixture(t), a = f.open(), b = f.open()
+  f.seed('personal')
+  let entered, resume
+  const ready = new Promise(resolve => { entered = resolve })
+  f.beforeCreate = () => new Promise(resolve => { resume = resolve; entered() })
+  const first = a.resolve(create)
+  await ready
+  const second = await b.resolve(create)
+  assert.equal(second.state, 'uncertain')
+  assert.equal(second.created, false)
+  resume()
+  const result = await first
+  const id = result.sessionId
+  assert.match(id, /^session-[0-9a-f-]{36}$/)
+  assert.equal(id, second.sessionId)
+  assert.deepEqual(result, { state: 'idle', sessionId: id, created: true })
+  assert.deepEqual(f.calls.create, [{ workspaceId: 'work', sessionId: id }])
+  assert.deepEqual(f.calls.set, [id])
+  assert.deepEqual(f.calls.rename, [{ sessionId: id, title: create.title }])
+  a.close(); b.close()
+  assert.deepEqual(await f.open().resolve(create), { ...result, created: false })
+  assert.equal(f.calls.create.length, 1)
+  assert.equal(f.calls.rename.length, 1)
+  assert.equal(f.calls.set.length, 1)
+})
+
+test('bind an explicitly identified session exactly once and never mutate permissions or title', async t => {
+  const f = fixture(t), store = f.open()
+  const a = f.seed('named')
+  const explicit = { ...role, sessionId: 'named', title: 'Ignore this' }
+  const expected = { state: 'idle', sessionId: 'named', created: false }
+  assert.deepEqual(await store.resolve(explicit), expected)
+  assert.deepEqual(await store.resolve(create), expected)
+  for (const change of [{ project: 'another' }, { role: 'other' }, { workspaceId: 'other' }, { sessionId: 'other' }]) {
+    assert.equal((await store.resolve({ ...explicit, ...change })).state, 'conflict')
+  }
+  assert.equal((await f.open('remote').resolve(explicit)).state, 'conflict')
+  a.session.preset = 'default'
+  assert.deepEqual(await store.resolve(create), { ...expected, state: 'conflict' })
+  f.agents.delete('named')
+  assert.deepEqual(await store.resolve(create), { ...expected, state: 'offline' })
+  f.spaces[0].sessionIds = []
+  assert.deepEqual(await f.open().resolve(create), { ...expected, state: 'offline' })
+  assert.deepEqual(f.calls, { create: [], rename: [], set: [], unexpected: 0 })
+})
+
+test('live agent and controller must both be quiet, permission and workspace must still match after awaiting', async t => {
+  for (const [expected, change] of [
+    ['busy', a => { a.status = 'running' }], ['busy', a => a.inbox.nextStep.push({})],
+    ['busy', a => a.inbox.nextTurn.push({})], ['busy', a => { a.state.running = true }],
+    ['busy', a => a.state.queue.push({})], ['busy', a => a.state.pendingInput.push('question')],
+    ['offline', a => { a.state.active = false; a.state.queue = null }],
+    ['uncertain', a => { a.state.queue = null }], ['uncertain', a => { a.state.cursor = -1 }],
+    ['uncertain', () => { throw Error('missing sample') }],
+    ['conflict', a => { a.session.preset = 'other' }],
+    ['conflict', (a,f) => f.ctx.workspaceRegistry.archivedSessionIds.push(a.id)],
+    ['conflict', (a,f) => f.spaces[1].sessionIds.push(a.id)],
+    ['uncertain', (a,f) => f.agents.set(a.id, { ...a })]
+  ]) {
+    const f = fixture(t), store = f.open(), a = f.seed('bound')
+    await store.resolve({ ...role, sessionId: a.id })
+    f.duringState = () => change(a, f)
+    assert.deepEqual(await store.resolve(create), { state: expected, sessionId: a.id, created: false }, String(change))
+    assert.equal(f.calls.create.length, 0)
+  }
+})
+
+test('creation or setup uncertainty survives restart, late results after close do not take ownership', async t => {
+  for (const failure of ['create', 'rename', 'close', 'different']) {
+    const f = fixture(t), store = f.open()
+    const fail = () => { throw Error('no acknowledgement') }
+    if (failure === 'create') f.beforeCreate = fail
+    if (failure === 'rename') f.beforeRename = fail
+    if (failure === 'close') f.beforeCreate = () => store.close()
+    if (failure === 'different') f.ctx.sessionController.create = async input => {
+      f.calls.create.push(input)
+      return { sessionId: 'unrelated' }
+    }
+    const one = await store.resolve(create)
+    assert.equal(one.state, 'uncertain')
+    assert.ok(one.sessionId)
+    store.close()
+    assert.deepEqual(await f.open().resolve(create), { state: 'uncertain', sessionId: one.sessionId, created: false })
+    assert.equal(f.calls.create.length, 1)
+    if (failure !== 'rename') assert.equal(f.calls.set.length, 0)
+  }
+})
+
+test('reject untrusted placement and lost storage rather than resetting create history', async t => {
+  const f = fixture(t)
+  chmodSync(f.dir, 0o755)
+  assert.throws(() => f.open())
+  chmodSync(f.dir, 0o700)
+  const store = f.open()
+  await store.resolve(create)
+  const file = join(f.dir, 'slots.sqlite')
+  assert.equal(lstatSync(file).mode & 0o777, 0o600)
+  renameSync(file, file + '.old')
+  assert.equal((await store.resolve(create)).state, 'uncertain')
+  store.close()
+  assert.throws(() => f.open())
+  const next = fixture(t)
+  symlinkSync(join(next.dir, 'elsewhere'), join(next.dir, 'slots.sqlite-journal'))
+  assert.throws(() => next.open())
+})
+
+test('an unexpected turn or session replacement during setup cannot take over an existing conversation', async t => {
+  for (const mode of ['started', 'swapped', 'busy']) {
+    const f = fixture(t), store = f.open()
+    f.ctx.agents.turnBoundaryOf = () => ({ lastTurn: mode === 'started' ? 1 : 0, openTurnStartSeq: null })
+    f.duringState = () => {
+      const a = f.agents.get(f.calls.create[0].sessionId)
+      if (mode === 'swapped') a.session = { ...a.session }
+      if (mode === 'busy') a.inbox.nextTurn.push({})
+    }
+    const first = await store.resolve(create)
+    assert.equal(first.state, 'uncertain')
+    assert.equal((await f.open().resolve(create)).state, 'uncertain')
+    assert.equal(f.calls.create.length, 1)
+    assert.equal(f.calls.rename.length, 0)
+    assert.equal(f.calls.set.length, 0)
+  }
+})
+
+test('a second process cannot recreate an incomplete slot after an ambiguous host response', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const f = fixture(t), store = f.open()
+  f.beforeCreate = () => { throw Error('ambiguous') }
+  const pending = await store.resolve(create)
+  const url = new URL('../slots.js', import.meta.url).href
+  const script = `
+    import { openSlots } from ${JSON.stringify(url)}
+    import { readFileSync } from 'node:fs'
+    const {dir,spec} = JSON.parse(readFileSync(0,'utf8'))
+    const db = openSlots({}, {dir,deviceId:'local'})
+    console.log(JSON.stringify(await db.resolve(spec)))
+    db.close()
+  `
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script],
+    { encoding: 'utf8', input: JSON.stringify({ dir: f.dir, spec: create }), timeout: 3000 })
+  assert.equal(child.status, 0)
+  assert.deepEqual(JSON.parse(child.stdout), pending)
+})
+
+test('wait for a deferred permission write and recheck ownership before naming', async t => {
+  for (const lose of [true, false]) {
+    const f = fixture(t), store = f.open()
+    f.ctx.permissionPresets.set = async (s, preset) => {
+      await Promise.resolve()
+      s.preset = preset
+      if (lose) f.agents.delete(s.id)
+    }
+    const result = await store.resolve(create)
+    assert.equal(result.state, lose ? 'uncertain' : 'idle')
+    assert.equal(f.calls.rename.length, lose ? 0 : 1)
+  }
+})

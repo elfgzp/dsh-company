@@ -1,0 +1,33 @@
+# DSH Company Roles
+
+每个项目的岗位复用一个 DSH 会话。岗位会话负责核对候选工作。执行端仍要独立核对原单、许可、预算、设备、同一工作区和正在写入的会话。插件不发提示词、不替换默认模型、不把会话空闲算成正在工作。
+
+## 安装与登记
+
+这是一个可选的独立 DSH 包。先用 Node 24 在本目录运行 `node --test`。将 package.json、cordis.patch.yml、index.js、desk.js、slots.js 连同各自摘要交给已验证的宿主安装程序。宿主需要提供 companyResources v1、agents、sessionController、workspaceRegistry 和 permissionPresets。仅安装通用看板不会创建会话。
+
+在私有 DSH 状态目录下预建 `state/company-roles`，仅机主可读写。将命名为 roster.json 的登记文件保存在该目录。目录权限 0700、文件权限 0600。实际编号、路径和会话内容不得提交仓库。下例仅说明结构。
+
+```json
+{
+  "schema": 1,
+  "release": "replace-with-reviewed-release-digest",
+  "deviceId": "demo-host",
+  "bindings": [
+    {"project":"Demo","role":"Coordinator","workspaceId":"dedicated-review","allowCreate":true},
+    {"project":"Demo","role":"Reviewer","workspaceId":"existing-review","sessionId":"approved-session"}
+  ]
+}
+```
+
+- 首选已登记、未归档的只读会话。不要把个人聊天作为岗位会话。使用独立工作区并以项目和岗位命名。部分宿主将首轮前的空白会话显示为“新会话”，可从卡片的岗位入口定位。
+- 只有配置了 allowCreate、收到对应岗位的待核事项、设备允许创建且没有历史绑定时才尝试创建。先持久化唯一编号，回包不明时保留编号待核。每个设备、项目、岗位、工作区的组合只登记一次。切换工作区前必须核实原岗位退出。请保留 slots.sqlite 和 slots.pin。
+- 运行、排队、等待输入、绑定冲突、离线或权限变化均不产生可用候选。已有的冷会话不会被强行激活。轮次变化、岗位登记和资源变化唤醒重新核对。每 30 秒补查本机状态，无模型调用。停用先撤回名册并核实在途，再卸载，保留原会话和登记记录。
+
+## 接口
+
+宿主提供 `companyResources.demand()`、`onUpdate(fn)` 及 `roleDevice()`。第一项返回 release 和 rows。每行有 id、project、version、status、priority 和 reviewRole。主机负责按职责确定跟进岗位，保留原有执行岗位。最后一项返回已核验的 release、deviceId 和 canCreate，失效时返回空值。
+
+订阅 `companyRoles.onUpdate(fn)` 后重新读取 `candidates()`。每个空闲岗位只给一张优先级最高的卡，附同一设备、工作区与会话。用 `await offer(item)` 再核对。无法判定时，`defer(candidate, retryAt)` 接受从当前时间起 1 秒到 5 分钟的绝对毫秒时间，当前岗位可以先看下一单。临时退避仅在进程存活期间有效，持久限流与在途记录仍由执行端负责。没有计时需求时不维护逐单定时器。
+
+`snapshot()` 给看板提供岗位、状态、队首和数量。`await verify(candidate)` 在跳转前只核对已绑定会话。岗位会话和原工单的执行会话分开，后者优先显示。只有实际执行回执可以改变运行状态。

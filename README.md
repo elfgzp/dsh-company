@@ -6,6 +6,8 @@
 
 需要把工作交给已授权的原会话时，执行插件可以单独接入[接收端防重记录](docs/receiver.md)。它只核对投递、写入占用和停写，不授予执行权。
 
+需要按项目复用岗位会话时，可选装 [DSH Company Roles](plugins/dsh-company-roles/README.md)。它在岗位空闲时给出一张优先候选，支持单卡退避和岗位会话跳转。
+
 需要与已有 Codex 线程互通时，可单独安装 [DSH Company Channel](plugins/dsh-company-channel/README.md)。消息回执与执行回执分开记录。
 
 ## 快速验证

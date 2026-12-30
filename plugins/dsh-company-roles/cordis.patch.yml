@@ -1,0 +1,3 @@
+- insert:
+    - id: company-roles
+      name: '@elfgzp/dsh-company-roles'

@@ -72,31 +72,48 @@ function stageBadge(card, state) {
   return badge(label + ' · 已暂停','paused')
 }
 
-function machine(card) {
-  const link = card.sessionLink
+const reviewStates = {
+  idle:'空闲，待核许可', waiting:'按优先级轮候', busy:'忙碌，不追加消息', offline:'离线，保留原绑定',
+  conflict:'登记冲突', unbound:'未登记', uncertain:'待核实'
+}
+
+// A review assignment never supplies an execution role, session or receipt.
+function reviewInfo(card, state) {
+  if (!['pending','todo','blocked','review'].includes(state) ||
+      typeof card.reviewRole !== 'string' || !card.reviewRole.trim()) return null
+  const status = card.reviewSessionState
+  const label = typeof status === 'string' && Object.hasOwn(reviewStates,status) ? reviewStates[status] : '待核实'
+  const canOpen = card.sessionLink == null && card.sessionId == null &&
+    !card.active && !card.busy && !card.paused && (status === 'idle' || status === 'waiting')
+  return {role:text(card.reviewRole.trim()), label, link:canOpen ? card.reviewLink : null}
+}
+
+function machine(link) {
   if (typeof link?.ref !== 'string' || !/^[a-f0-9]{32}$/.test(link.ref) ||
       typeof link.label !== 'string' || !link.label.trim()) return ''
   return `<span class="machine">${icon('device')}${text(link.label)}</span>`
 }
 
-function sessionAction(card, state) {
-  const device = machine(card)
+function sessionAction(card, state, review) {
+  const link = card.sessionLink ?? review?.link
+  const device = machine(link)
   if (!device) return ''
-  const label = state === 'running' ? '打开当前会话' : '查看原会话'
+  const label = review?.link ? '查看岗位会话' : state === 'running' ? '打开当前会话' : '查看原会话'
   return `<div class="session">
     <div class="line">${device}
-      <button type="button" class="open-session" data-session-ref="${card.sessionLink.ref}">${label}${icon('next')}</button>
+      <button type="button" class="open-session" data-session-ref="${link.ref}">${label}${icon('next')}</button>
     </div>
     <p class="muted" role="status" data-jump-status>仅定位已有会话，不会派发任务</p>
   </div>`
 }
 
-function taskRow({card, state, index, project, priority}) {
+function taskRow({card, state, index, project, priority, review}) {
+  const role = text(card.role,review ? '跟进 · '+review.role : '岗位未知')
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
     data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
-    <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${text(card.role,'岗位未知')}</span>
-      ${priority ? `<b>${priority}</b>` : ''}${machine(card)}<code>${text(card.id,'')}</code></span>
+    <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${role}</span>
+      ${priority ? `<b>${priority}</b>` : ''}${machine(card.sessionLink)}<code>${text(card.id,'')}</code></span>
   </button>`
 }
 
@@ -113,7 +130,7 @@ function eventRow({card,index,event}) {
   </button>`
 }
 
-function details({card,state,events,index,checkedAt,priority}) {
+function details({card,state,events,index,checkedAt,priority,review}) {
   const trace = events.map(event => `<li><div class="line"><b>${eventLabel(event.type)}</b>${stamp(event.at)}</div>
     <div class="note">${text(event.decision,'未提供结论')}</div></li>`).join('')
   const reason = card.paused === true ? '暂停原因' : ({
@@ -123,17 +140,18 @@ function details({card,state,events,index,checkedAt,priority}) {
   return `<article data-index="${index}" hidden>
     <div class="line">${stageBadge(card,state)}<code>${text(card.id,'未提供卡号')}</code></div>
     <h2>${text(card.title,'未提供标题')}</h2>
-    <div class="context">${text(card.project,'项目未知')} · ${text(card.role,'岗位未知')}${priority ? ' · '+priority : ''}</div>
+    <div class="context">${text(card.project,'项目未知')}${review ? '' : ' · '+text(card.role,'岗位未知')}${priority ? ' · '+priority : ''}</div>
     <div class="summary ${state}">
       ${state === 'unverified' && card.paused !== true ? '<strong>缺少活跃会话证据</strong>' : ''}
       <h3>${reason}</h3><div class="note">${text(card.reason)}</div>
       <h3>下一步</h3><div class="note">${card.paused === true ? '等待明确恢复后再核对' : text(card.next)}</div>
       ${card.paused !== true && valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
     </div>
-    ${sessionAction(card,state)}
+    ${sessionAction(card,state,review)}
     ${fields([
       ['负责人',text(card.owner)],
-      ...(machine(card) ? [] : [['关联会话',has(card.sessionId) ? text(card.sessionId)+' · 设备未核实' : '暂无已核实的会话']]),
+      ...(review ? [['执行岗',text(card.role,'待核实')],['跟进岗',review.role],['岗位固定会话',review.label]] : []),
+      ...(machine(card.sessionLink) ? [] : [[review ? '执行会话' : '关联会话',has(card.sessionId) ? text(card.sessionId)+' · 设备未核实' : '暂无已核实的会话']]),
       ['派生自',text(card.parent)],['流程模板',text(card.template)]
     ])}
     <h3 class="section">回调记录 <span>${events.length}</span></h3>
@@ -348,7 +366,8 @@ export function renderBoard(snapshot = {}) {
     const name = has(card.project) ? String(card.project) : ''
     if (!projects.has(name)) projects.set(name,projects.size)
     const priority = text(has(card.priorityLabel) ? card.priorityLabel : card.priority, '')
-    return {card, index, priority, checkedAt, project:projects.get(name), state:stateOf(card,checkedAt), events:list(card.events).sort(latest)}
+    const state = stateOf(card,checkedAt)
+    return {card, index, priority, checkedAt, project:projects.get(name), state, review:reviewInfo(card,state), events:list(card.events).sort(latest)}
   })
   const events = items.flatMap(({card,index,events}) => events.map(event => ({card,index,event})))
     .sort((a,b) => latest(a.event,b.event))

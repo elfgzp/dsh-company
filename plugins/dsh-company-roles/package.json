@@ -1,0 +1,13 @@
+{
+  "name": "@elfgzp/dsh-company-roles",
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "description": "Reusable DSH sessions for explicitly enrolled project roles",
+  "license": "MIT",
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "main": "./index.js",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" },
+  "files": ["index.js", "slots.js", "desk.js", "cordis.patch.yml"],
+  "scripts": { "test": "node --test" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

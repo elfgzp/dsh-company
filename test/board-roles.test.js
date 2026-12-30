@@ -1,0 +1,77 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {renderBoard} from '../packages/board/index.js'
+
+const reviewLink={ref:'b'.repeat(32),label:'Review host'}
+const sessionLink={ref:'c'.repeat(32),label:'Work host'}
+const card={status:'todo',title:'Inspect',project:'Demo',reviewRole:'Coordinator',reviewSessionState:'idle',reviewLink}
+function render(change={}){
+ const html=renderBoard({cards:[Object.freeze({...card,...change})]})
+ const row=html.match(/<button type="button" class="row"[^>]*>[\s\S]*?<\/button>/)[0]
+ const detail=html.match(/<article [^>]*>[\s\S]*?<\/article>/)[0]
+ return {html,row,detail}
+}
+
+test('an eligible role session offers navigation only and never counts as active work',()=>{
+ for(const status of ['todo','pending','blocked','review'])for(const reviewSessionState of ['idle','waiting']){
+  const {row,detail,html}=render({status,reviewSessionState})
+  assert.match(row,/跟进 · Coordinator/)
+  assert.doesNotMatch(row,/岗位未知|Review host/)
+  assert.match(detail,/执行岗<\/dt><dd>待核实/)
+  assert.match(detail,/跟进岗<\/dt><dd>Coordinator/)
+  assert.match(detail,/岗位固定会话/)
+  assert.match(detail,reviewSessionState==='idle'?/空闲/:/轮候/)
+  assert.match(detail,/查看岗位会话/)
+  assert.match(detail,/data-jump-status/)
+  assert(detail.includes('class="open-session" data-session-ref="'+reviewLink.ref+'"'))
+  assert.equal(detail.match(/class="open-session"/g).length,1)
+  assert.doesNotMatch(html,/data-state="running"/)
+  assert.match(html,/执行中<\/span><strong>0<\/strong>/)
+ }
+})
+
+test('the original session always wins and an execution role remains distinct from review',()=>{
+ const assigned=render({role:'Builder'})
+ assert.match(assigned.row,/Builder/)
+ assert.doesNotMatch(assigned.row,/跟进 ·/)
+ assert.match(assigned.detail,/执行岗<\/dt><dd>Builder/)
+ assert.match(assigned.detail,/跟进岗<\/dt><dd>Coordinator/)
+ for(const running of [true,false]){
+  const {detail,html}=render({sessionLink,sessionId:'original',active:running,status:running?'in_progress':'blocked'})
+  assert(detail.includes('data-session-ref="'+sessionLink.ref+'"'))
+  assert.match(detail,running?/打开当前会话/:/查看原会话/)
+  assert.equal(detail.match(/class="open-session"/g).length,1)
+  assert(!html.includes(reviewLink.ref))
+  assert.doesNotMatch(html,/Review host|查看岗位会话/)
+ }
+})
+
+test('busy, missing and ambiguous sessions are explained without disclosing a review destination',()=>{
+ for(const [reviewSessionState,label] of Object.entries({
+  busy:'忙碌',offline:'离线',conflict:'冲突',unbound:'未登记',uncertain:'待核实'
+ })){
+  const {detail}=render({reviewSessionState})
+  assert(detail.split('岗位固定会话</dt><dd>')[1].split('</dd>')[0].includes(label),reviewSessionState)
+  assert.doesNotMatch(detail,/open-session|Review host/)
+ }
+ for(const change of [
+  {active:true},{busy:true},{paused:true},{status:'in_progress'},{status:'done'},{status:'canceled'},{status:'other'},
+  {sessionId:'unresolved'},{sessionLink:{ref:'unknown',label:'old'}},
+  {reviewSessionState:'toString'},{reviewSessionState:null},{reviewSessionState:undefined},
+  {reviewRole:'  '},{reviewRole:1},{reviewRole:null},{reviewLink:null},
+  {reviewLink:{ref:'invalid',label:'invalid'}},{reviewLink:{ref:reviewLink.ref,label:' '}},
+  {reviewLink:{ref:'A'.repeat(32),label:'wrong case'}}
+ ]){
+  const {detail}=render(change)
+  assert.doesNotMatch(detail,/open-session|查看岗位会话|Review host/)
+ }
+})
+
+test('follow-up display escapes labels and never emits routing metadata or unsupported state text',()=>{
+ const {html}=render({reviewRole:'<img src=x>',reviewLink:{...reviewLink,label:'<img src=y>',sessionId:'private-id',extra:'private-field'}})
+ assert.match(html,/&lt;img src=x&gt;/)
+ assert.match(html,/&lt;img src=y&gt;/)
+ assert.doesNotMatch(html,/<img\b|private-id|private-field/)
+ assert.doesNotMatch(render({reviewSessionState:'unknown-secret'}).html,/unknown-secret/)
+ assert.match(render({reviewRole:null}).row,/岗位未知/)
+})
