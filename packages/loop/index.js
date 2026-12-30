@@ -49,37 +49,72 @@ function later(fn, delay) {
 // One wake-up for the whole installation. onChange is a read-only projection;
 // a candidate still needs authenticated acceptance and a single-writer grant.
 export function openLoop(path, { company, now = Date.now, schedule = later, devices = () => [],
-  budget, onChange = () => {}, onError = () => {} } = {}) {
-  const db = openInbox(path, company)
-  let cancel, generation = 0, closed = false
-  let depth = 0, dirty = false
-  function reconcile() {
+  budget, checks: rules, onChange = () => {}, onError = () => {} } = {}) {
+  const db = openInbox(path, company, rules)
+  const checks = db.checks
+  let cancel, generation = 0, closed = false, armed = Infinity
+  let depth = 0, dirty = false, deadlines = [], queued = false
+  const report = error => { try { onError(error) } catch { /* keep the next alarm */ } }
+  function changed() {
+    if (closed || queued) return
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      try { reconcile('check') } catch (error) { report(error) }
+    })
+  }
+  function arm() {
     if (closed) return
+    const next = Math.min(deadlines[0] ?? Infinity, checks?.next() ?? Infinity)
+    if (next === armed) return
     const tick = ++generation
     cancel?.()
     cancel = null
-    const at = now()
-    const rechecks = new Map()
-    const cards = db.snapshot().map(card => withBudget(card, budget, at, rechecks))
-    const result = plan(cards, devices(), at)
-    for (const row of result.decisions) {
-      if (row.action === 'hold' && rechecks.has(row.id) && row.retryAt == null)
-        row.retryAt = rechecks.get(row.id)
-    }
-    const deadlines = [...cards, ...result.decisions]
-      .filter(row => !['done', 'canceled'].includes(row.status) && !row.paused && row.retryAt > at)
-      .map(row => row.retryAt)
-    if (deadlines.length) {
-      cancel = schedule(() => {
-        if (tick !== generation || closed) return
-        try { reconcile() } catch (error) { onError(error) }
-      }, Math.min(...deadlines) - at)
-    }
-    if (cards.length) onChange({ ...result, at, cards, registry:db.registry?.() })
+    armed = next
+    if (next === Infinity) return
+    cancel = schedule(() => {
+      if (closed || tick !== generation) return
+      cancel?.()
+      cancel = null
+      armed = Infinity
+      // A quote can lose its retryAt as soon as its cooldown expires.
+      // Claim the due read before projecting the next set of deadlines.
+      try {
+        checks?.tick({now, arm, report, changed})
+      } catch (error) { checks?.close(); report(error) }
+      if (deadlines[0] <= now()) {
+        try { reconcile('deadline') } catch (error) { report(error) }
+      }
+      arm()
+    }, Math.max(0, next-now()))
   }
-  try { reconcile() } catch (error) { cancel?.(); db.close(); throw error }
+  function reconcile(cause='facts') {
+    if (closed) return
+    const at = now()
+    try {
+      const registry = db.registry?.()
+      const originals = db.snapshot()
+      checks?.sync(originals,registry,at)
+      const rechecks = new Map()
+      const cards = originals.map(card => withBudget(card, budget, at, rechecks))
+      const result = plan(cards, devices(), at)
+      for (const row of result.decisions) {
+        if (row.action === 'hold' && rechecks.has(row.id) && row.retryAt == null)
+          row.retryAt = rechecks.get(row.id)
+      }
+      checks?.includeQuotes(result.decisions)
+      deadlines = company?.paused ? [] : [...cards, ...result.decisions]
+        .filter(row => !['done', 'canceled'].includes(row.status) && !row.paused && row.retryAt > at)
+        .map(row => row.retryAt).sort((a,b)=>a-b)
+      if (cards.length) onChange({ ...result, at, cards, registry, cause })
+    } catch (error) {
+      // Keep later deadlines even if an adapter fails before planning finishes.
+      deadlines = [...deadlines.filter(t=>t>at),at+30000].sort((a,b)=>a-b)
+      throw error
+    } finally { arm() }
+  }
+  try { reconcile('startup') } catch (error) { cancel?.(); db.close(); throw error }
   return {
-    // Synchronous coalescing only. Every accepted fact retains its own transaction.
     batch(fn) {
       depth++
       try { return fn() } finally {
@@ -95,7 +130,14 @@ export function openLoop(path, { company, now = Date.now, schedule = later, devi
       }
       return outcome
     },
-    refresh: reconcile,
+    invalidate(id,target) {
+      if (closed || !checks?.invalidate(id,target,now())) return false
+      arm()
+      return true
+    },
+    checkState:()=>checks?.state() ?? [],
+    settled:()=>checks?.settled() ?? Promise.resolve(),
+    refresh: () => reconcile(),
     snapshot: db.snapshot,
     registry: db.registry,
     close() {

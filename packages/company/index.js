@@ -10,6 +10,7 @@ export function openCompany(path, definition, adapters = {}) {
   const now = adapters.now ?? Date.now
   const devices = adapters.devices ?? (() => [])
   const budget = adapters.budget
+  const observeDeadlines = !!adapters.checks?.length
   let current = { complete: true, projects: [], subscriptions: [] }
   deriveProjects(company, [], current)
   const journal = openJournal(path)
@@ -17,7 +18,7 @@ export function openCompany(path, definition, adapters = {}) {
   let generation = 0
   let closed = false, ready = false
   let startup = true
-  function update({ cards, decisions, at, registry }) {
+  function update({ cards, decisions, at, registry, cause }) {
     const tick = ++generation
     const subscriptions = registry.subscriptions
     const was = new Set(current.subscriptions.map(s=>s.key))
@@ -37,9 +38,11 @@ export function openCompany(path, definition, adapters = {}) {
         !journal.isOccupied(card.id, card.sessionId)
     })
     adapters.onChange?.(structuredClone({
-      at, changes, subscriptions, decisions, candidate: candidates[0] ?? null
+      at, cause, changes, subscriptions, decisions, candidate: candidates[0] ?? null
     }))
-    // Startup supplies an observation only. The owner must refresh authority.
+    // With derived checks, time and refreshed caches supply observations only.
+    // Only the ordinary event/explicit refresh path may seek a fresh grant.
+    if (cause === 'check' || (observeDeadlines && cause === 'deadline')) return
     if (!ready || company.paused || !adapters.authority || !adapters.acceptIfIdle) return
     async function tryCandidates() {
       for (const candidate of candidates) {
@@ -68,7 +71,10 @@ export function openCompany(path, definition, adapters = {}) {
 
   let loop
   try {
-    loop = openLoop(path, { company, devices, budget, now, schedule: adapters.schedule, onError: adapters.onError, onChange: update })
+    loop = openLoop(path, {
+      company, devices, budget, now, checks: adapters.checks, schedule: adapters.schedule,
+      onError: adapters.onError, onChange: update
+    })
   } catch (error) { journal.close(); throw error }
   startup = false
   ready = true
@@ -87,8 +93,10 @@ export function openCompany(path, definition, adapters = {}) {
     snapshot: loop.snapshot,
     registry: loop.registry,
     batch: loop.batch,
+    invalidate: loop.invalidate,
+    checkState: loop.checkState,
     refresh: loop.refresh,
-    settled: () => Promise.all([...running]),
+    settled: async () => { await loop.settled(); return Promise.all([...running]) },
     async close() {
       if (closed) return
       closed = true

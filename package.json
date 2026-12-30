@@ -49,6 +49,7 @@
     "client.js",
     "packages/events/index.js",
     "packages/loop/index.js",
+    "packages/loop/checks.js",
     "packages/flowboard/index.js",
     "packages/hopper/index.js",
     "packages/company/index.js",

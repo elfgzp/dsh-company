@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
+import { bindChecks } from '../loop/checks.js'
 import { bindRegistry } from '../projects/registry.js'
 import { assessCard } from '../workflow/index.js'
 
@@ -53,7 +54,7 @@ function project(input) {
 }
 
 // The adapter authenticates the source before calling ingest.
-export function openInbox(path, company) {
+export function openInbox(path, company, rules) {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
   const db = new DatabaseSync(path)
   db.exec(`
@@ -68,12 +69,13 @@ export function openInbox(path, company) {
       card TEXT NOT NULL, history TEXT NOT NULL
     ) STRICT;
   `)
-  let registry
+  let registry, checks
   db.exec('BEGIN IMMEDIATE')
   try {
     if (company) registry = bindRegistry(db, company)
     else if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='company_definition'").get())
       throw Error('company definition required')
+    if (rules !== undefined) checks = bindChecks(db, structuredClone(company), rules, registry?.check)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -132,9 +134,9 @@ export function openInbox(path, company) {
     return { ...card, version: row.version, ...assessCard(card, now ?? events[0].at), events }
   }
   return {
-    ingest, registry: registry?.snapshot,
+    ingest, checks, registry: registry?.snapshot,
     snapshot: () => all.all().map(row => view(row)),
     due: now => elapsed.all(time(now)).map(row => view(row, now)),
-    close: () => db.close(),
+    close() { checks?.close(); db.close() },
   }
 }
