@@ -108,6 +108,31 @@ function details({card,state,events,index,checkedAt,priority}) {
   </article>`
 }
 
+function budgetSummary(snapshot) {
+  if (snapshot.mode !== 'native' || snapshot.budgetHealth == null) return ''
+  const { at, tracked, assessed, quoted, sourceCount, windows, cooling, remote, nextCheckAt } = snapshot.budgetHealth
+  const now = snapshot.checkedAt ?? snapshot.at
+  const known = recent(at,now) &&
+    [tracked,assessed,quoted,sourceCount,windows,cooling,remote].every(count) &&
+    quoted <= assessed && assessed <= tracked && sourceCount <= windows &&
+    (!windows || sourceCount > 0) && (!quoted || windows > 0) &&
+    (nextCheckAt === null || (count(nextCheckAt) && valid(nextCheckAt)))
+  const next = nextCheckAt === null ? '下次复查时间未定' :
+    (nextCheckAt <= now ? '复查已到期 ' : '下次复查 ') + stamp(nextCheckAt)
+  return `<section class="panel health" aria-label="预算核对">
+    <div><h3>额度读数 ${known ? stamp(at) : '未知'}</h3>
+      ${known ? `<div class="native-line"><span>实测来源 <strong>${sourceCount}</strong></span>
+        <span>有效读数 <strong>${windows}</strong></span><span>退避模型 <strong>${cooling}</strong></span>
+        <span>远端设备 <strong>${remote}</strong></span></div>` : '请重新核对采集时间和统计数据'}
+    </div>
+    <div><h3>派工许可 <span class="notice">业务派工未开启</span></h3>
+      ${known ? `<div class="native-line"><span>需跟进 <strong>${tracked}</strong></span>
+        <span>已核预算 <strong>${assessed}</strong></span><span>完整报价 <strong>${quoted}</strong></span></div>
+        <div class="muted">${next}</div>` : '预算核对结果未知'}
+    </div>
+  </section>`
+}
+
 function resourcePanels(snapshot) {
   const devices = list(snapshot.devices)
   const pools = new Map()
@@ -139,6 +164,7 @@ function resourcePanels(snapshot) {
   const poolRows = Array.from(pools.values(), windows =>
     `<article><h3>${text(windows[0].label ?? windows[0].id, '未提供额度池名称')}</h3>${windows.map(windowRow).join('')}</article>`)
   return `<section id="resources" class="grid" hidden>
+    ${budgetSummary(snapshot)}
     <section class="panel"><h2 class="resource-title">${icon('device')} 设备 <span>${devices.length}</span></h2>
       ${deviceRows.join('') || '<p class="empty">暂无设备记录</p>'}</section>
     <section class="panel"><h2 class="resource-title">${icon('resources')} 额度池 <span>${pools.size}</span></h2>
@@ -146,8 +172,28 @@ function resourcePanels(snapshot) {
   </section>`
 }
 
+const count = n => Number.isSafeInteger(n) && n >= 0
+const recent = (at, now) => count(at) && count(now) && valid(now) && at <= now && now-at < 300000
+
+function handoverSummary({ handover, checkedAt, at }) {
+  if (handover == null) return ''
+  const { complete, peers, pages, listed, candidates, matched, absent, shared, checked } = handover
+  const fresh = recent(handover.at, checkedAt ?? at)
+  const known = fresh && complete === true &&
+    [peers,pages,listed,candidates,matched,absent,shared,checked].every(count) &&
+    matched+absent+shared === candidates && checked <= matched && matched <= listed &&
+    (!candidates || (peers > 0 && pages > 0))
+  const ratio = (part, total) => !known ? '未知' : total ? part + ' / ' + total : '0'
+  const note = !fresh ? '请重新核对采集时间' : complete !== true ? '目录核对未完成' : '统计待复核'
+  return `<section class="handover native-line" aria-label="会话核对">
+    <b>目录匹配 ${ratio(matched,candidates)}</b><b>队列可核 ${ratio(checked,matched)}</b>
+    ${known ? `<span>未找到 ${absent} · 重复关联 ${shared}</span>
+      <span class="scan">${peers} 台设备 · ${pages} 页 · ${listed} 条记录</span>${stamp(handover.at)}`
+      : `<span class="notice">${note}</span>`}
+  </section>`
+}
+
 function nativeSummary(snapshot, inbox) {
-  const count = n => Number.isSafeInteger(n) && n >= 0
   const part = (n, total) => count(total) && count(n) && n <= total ? n : '未知'
   const { subscriptionCount, flowCount, flowWaiting, flowMissing, automation } = snapshot
   const tracking = count(subscriptionCount) ? '已登记 ' + subscriptionCount + ' 张原单' : '登记数未知'
@@ -166,6 +212,7 @@ function nativeSummary(snapshot, inbox) {
         <span>旧规则核对 ${stamp(automation?.checkedAt)}</span></div>
       <div class="native-line"><span>${rules} · ${enabledText}（仅迁入时）</span></div>
     </div>
+    ${handoverSummary(snapshot)}
   </section>`
 }
 
@@ -365,6 +412,9 @@ main{padding:22px 0 40px}
 .notice{display:inline-block;background:var(--wash);font-size:12px;border-radius:6px;padding:2px 7px}
 .origin{color:var(--muted);border-left:1px solid var(--line);padding-left:20px}
 .origin,.origin time{font-size:12px}
+.handover{grid-column:1/-1;border-top:1px solid var(--line);padding-top:8px;color:var(--muted)}
+.handover .scan{margin-left:auto}
+.handover time{font-size:inherit}
 #metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
 .panel,#metrics button{background:var(--paper);border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #0c344004}
 #metrics button{text-align:left;padding:16px 19px;border-top:3px solid transparent;background-clip:padding-box}
@@ -422,6 +472,12 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 .event .line{margin-bottom:5px}
 .empty{text-align:center;padding:40px 14px;color:var(--muted)}
 #resources{grid-template-columns:repeat(2,minmax(0,1fr))}
+.health{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:14px 20px}
+.health>div+div{border-left:1px solid var(--line);padding-left:20px}
+.health h3{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin-bottom:6px;font-size:15px}
+.health time,.health .notice{color:var(--muted);font-weight:400}
+.health strong{color:var(--mint);font-size:16px}
+.health .muted{margin-top:4px}
 .resource-title{padding:18px 21px}
 .resource-title svg{color:var(--mint)}
 #resources article{border-top:1px solid var(--line)}
@@ -433,7 +489,10 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 @media(max-width:860px){
   .native{grid-template-columns:minmax(0,1fr);gap:7px}
   .origin{border-left:0;border-top:1px solid var(--line);padding:6px 0 0}
+  .handover .scan{margin-left:0}
   #work,#resources{grid-template-columns:minmax(0,1fr)}
+  .health{grid-template-columns:minmax(0,1fr);padding:12px 15px;font-size:13px}
+  .health>div+div{border:0;border-top:1px solid var(--line);padding:10px 0 0}
   aside{display:none}
   body:has(dialog[open]){overflow:hidden}
   #sheet{margin:auto auto 0;color:var(--ink);width:min(100%,610px);max-width:100%;padding:0 0 env(safe-area-inset-bottom);max-height:91dvh;border-radius:20px 20px 0 0;overscroll-behavior:contain}
