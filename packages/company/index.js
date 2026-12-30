@@ -1,5 +1,5 @@
 import { deriveProjects } from '../projects/index.js'
-import { openLoop } from '../loop/index.js'
+import { openLoop, withBudget } from '../loop/index.js'
 import { openJournal } from '../runtime/index.js'
 import { dispatchOnce } from '../dispatch/index.js'
 
@@ -9,6 +9,7 @@ export function openCompany(path, definition, adapters = {}) {
   const company = structuredClone(definition)
   const now = adapters.now ?? Date.now
   const devices = adapters.devices ?? (() => [])
+  const budget = adapters.budget
   let current = { complete: true, projects: [], subscriptions: [] }
   deriveProjects(company, [], current)
   const journal = openJournal(path)
@@ -49,7 +50,9 @@ export function openCompany(path, definition, adapters = {}) {
         if (!binding || binding.confirmed !== true) continue
         const fresh = devices()
         if (closed || tick !== generation) return
-        const result = await dispatchOnce({ card, devices: fresh, journal, binding,
+        const quoted = withBudget(card, budget, now())
+        if (closed || tick !== generation) return
+        const result = await dispatchOnce({ card: quoted, devices: fresh, journal, binding,
           acceptIfIdle: adapters.acceptIfIdle, now: now() })
         // Only local refusals prove that this call never reached a worker.
         const skipped = ['occupied', 'hold', 'duplicate'].includes(result.status)
@@ -65,7 +68,7 @@ export function openCompany(path, definition, adapters = {}) {
 
   let loop
   try {
-    loop = openLoop(path, { company, devices, now, schedule: adapters.schedule, onError: adapters.onError, onChange: update })
+    loop = openLoop(path, { company, devices, budget, now, schedule: adapters.schedule, onError: adapters.onError, onChange: update })
   } catch (error) { journal.close(); throw error }
   startup = false
   ready = true

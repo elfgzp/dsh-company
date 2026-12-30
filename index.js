@@ -10,6 +10,7 @@ import { openInbox } from './packages/events/index.js'
 import { boardRoute, createWorkspace } from './packages/host/index.js'
 import { renderBoard } from './packages/board/index.js'
 import { plan } from './packages/planner/index.js'
+import { quoteRoutes } from './packages/budget/index.js'
 import { assessCard } from './packages/workflow/index.js'
 import { openJournal } from './packages/runtime/index.js'
 import { isRunning } from './packages/control/index.js'
@@ -30,7 +31,7 @@ export function apply(ctx) {
   }
   const service = Object.freeze({
     version: 1, openLoop, observeFlows, inspectHopper, openInbox, plan, assessCard, openJournal, isRunning,
-    observeSession,
+    observeSession, quoteRoutes,
     onFlowChange(fn) {
       if (typeof fn !== 'function') throw new TypeError('Expected listener')
       listeners.add(fn)

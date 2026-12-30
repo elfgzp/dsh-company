@@ -1,6 +1,6 @@
 {
   "name": "@elfgzp/dsh-company",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.4",
   "type": "module",
   "description": "Composable callback and resource policies for a single-operator DSH workspace",
   "license": "MIT",
