@@ -215,6 +215,7 @@ async function reopen(ctx,dir,binding,valid,attempted){
   const compact=['permission/preset','sandbox/mode','approval/policy','permission/preset','sandbox/mode','session/title']
   const full=['permission/preset','sandbox/mode','approval/policy','team/mode',
     'permission/preset','sandbox/mode','approval/policy','session/title']
+  const layouts=[compact,full].flatMap(types=>[types,[...types,'session/end-seed']])
   function check(signal){
     requirePrivate(!signal.aborted&&!attempted.has(sessionId)&&valid()&&!ctx.agents.get(sessionId)&&
       !placement(ctx,workspaceId,sessionId)&&ctx.permissionPresets.resolve('read-only')?.sandbox==='read-only')
@@ -225,8 +226,8 @@ async function reopen(ctx,dir,binding,valid,attempted){
     check(signal)
     requirePrivate(s?.active===false&&s.running===false&&s.queue===null&&same(s.pendingInput,[])&&
       (s.sessionId===undefined||s.sessionId===sessionId))
-    const types=s.cursor===compact.length-1?compact:full
-    requirePrivate(s.cursor===types.length-1&&(!expected||types===expected))
+    const types=layouts.find(row=>row.length-1===s.cursor)
+    requirePrivate(types&&(!expected||types===expected))
     return types
   }
   await bounded(async signal=>{
@@ -242,9 +243,14 @@ async function reopen(ctx,dir,binding,valid,attempted){
         obs.persistedEventCount===types.length&&obs.cursor===types.length-1)
       const events=await obs.data.readEvents(0,types.length)
       check(signal)
-      const p=types===compact?3:4,policy=types===compact?2:6,title=events.at(-1).data
       requirePrivate(Array.isArray(events)&&events.length===types.length&&
-        types.every((type,i)=>events[i].seq===i&&events[i].type===type)&&
+        types.every((type,i)=>events[i].seq===i&&events[i].type===type))
+      // On first load, the Web host persists this empty lifecycle marker.
+      // A seeded suffix, any input or an extra marker is not a clean restart.
+      if(types.at(-1)==='session/end-seed')requirePrivate(same(events.at(-1).data,{}))
+      const short=types.length<=compact.length+1
+      const p=short?3:4,policy=short?2:6,title=events[types.indexOf('session/title')].data
+      requirePrivate(
         events[p].data.preset==='read-only'&&events[p+1].data.mode==='read-only'&&
         events[policy].data.policy==='ask'&&title.source?.kind==='user'&&
         title.title===project+' · '+role&&same(title.messageSeqs,[]))

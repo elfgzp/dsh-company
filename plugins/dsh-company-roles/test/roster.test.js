@@ -460,3 +460,24 @@ test('recovery does not retry an uncertain open or continue after revocation',as
    f.stop()
  }
 })
+
+test('subsequent restart accepts only the exact empty end-seed marker after a pristine role',async t=>{
+ for(const tail of [
+   [{seq:8,type:'session/end-seed',data:{}}],
+   [{seq:8,type:'session/end-seed',data:{inherited:true}}],
+   [{seq:8,type:'user/message',data:{}}],
+   [{seq:9,type:'session/end-seed',data:{}}],
+   [{seq:8,type:'session/end-seed',data:{}},{seq:9,type:'session/end-seed',data:{}}]
+ ]){
+   const f=await previous(t)
+   const v=dormant(f)
+   v.events.push(...tail)
+   v.cold.cursor=v.sample.cursor=v.events.length-1
+   v.sample.persistedEventCount=v.events.length
+   f.start()
+   await f.service.refresh()
+   const allowed=tail.length===1&&tail[0].seq===8&&tail[0].type==='session/end-seed'&&!tail[0].data.inherited
+   assert.equal(v.info.count,Number(allowed))
+   f.stop()
+ }
+})
