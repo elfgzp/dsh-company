@@ -1,0 +1,168 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const ticket = row => digest([row.fingerprint,row.salt])
+
+const ids = ['operationId','deviceId','runId','sessionId','cardId','domain','poolId']
+const route = ['quoteId','provider','modelId','deviceId','poolId']
+const keys = [...ids,'epoch','version','validUntil','selection']
+const readings = ['windowId','unit','remaining','reserved','validUntil','sampledAt']
+const named = s => typeof s==='string' && !!s && s.trim()===s && !/[\u0000-\u001f\u007f]/.test(s)
+const nonnegative = n => Number.isFinite(n) && n>=0 && n<=Number.MAX_SAFE_INTEGER
+const time = n => Number.isSafeInteger(n) && n>=0
+const positive = n => time(n) && n>0
+const data = (o,k) => {
+  const descriptor = Object.getOwnPropertyDescriptor(o,k)
+  return descriptor?.enumerable && Object.hasOwn(descriptor,'value')
+}
+const exact = (o,fields) => o && typeof o==='object' &&
+  [null,Object.prototype].includes(Object.getPrototypeOf(o)) &&
+  Reflect.ownKeys(o).length===fields.length && fields.every(k=>data(o,k))
+const list = a => Array.isArray(a) && a.length>0 && Reflect.ownKeys(a).length===a.length+1 &&
+  Object.keys(a).every((k,i)=>String(i)===k && data(a,k)) && Object.keys(a).length===a.length
+
+function identity(job, signed=false) {
+  if (!exact(job,signed?[...keys,'reservationId']:keys) || !ids.every(k=>named(job[k])) ||
+      ![job.epoch,job.version,job.validUntil].every(positive)) return null
+  const s = job.selection
+  if (!exact(s,[...route,'windows']) || !route.every(k=>named(s[k])) ||
+      s.deviceId!==job.deviceId || s.quoteId!==job.poolId || !list(s.windows)) return null
+  const windows = new Map()
+  for (const w of s.windows) {
+    if (!exact(w,['windowId','unit','cost']) || !named(w.windowId) || !named(w.unit) ||
+        !nonnegative(w.cost) || !w.cost || windows.has(w.windowId)) return null
+    windows.set(w.windowId,[w.unit,w.cost])
+  }
+  return digest([ids.map(k=>job[k]),job.epoch,job.version,job.validUntil,route.map(k=>s[k]),[...windows]])
+}
+
+function available(job,capacity,at) {
+  if (!time(at) || at>=job.validUntil || !list(capacity) || capacity.length!==job.selection.windows.length)
+    return false
+  const expected = new Map(job.selection.windows.map(w=>[w.windowId,w.unit]))
+  for (const r of capacity) {
+    const floor = Object.hasOwn(r,'floor')
+    if (!exact(r,floor?[...readings,'floor']:readings) || !expected.has(r.windowId) ||
+        expected.get(r.windowId)!==r.unit || !time(r.sampledAt) || r.sampledAt>at ||
+        !time(r.validUntil) || r.validUntil<job.validUntil || !nonnegative(r.remaining) ||
+        !nonnegative(r.reserved) || (floor && !nonnegative(r.floor))) return false
+    expected.delete(r.windowId)
+  }
+  return !expected.size
+}
+
+// Normalize the decimal representations before adding. 324 decimal places
+// cover even the smallest positive JS number. Never round a floor comparison.
+const scale = 324
+function amount(value) {
+  const [digits, exponent='0'] = String(value).split('e')
+  const [whole, fraction=''] = digits.split('.')
+  return BigInt(whole+fraction) * 10n ** BigInt(scale+Number(exponent)-fraction.length)
+}
+
+export function openHolds(path, {now=Date.now}={}) {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
+  const db = new DatabaseSync(path)
+  db.exec(`PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS holds (
+      fingerprint TEXT PRIMARY KEY, salt TEXT NOT NULL,
+      operation TEXT NOT NULL, epoch INTEGER NOT NULL, card TEXT NOT NULL, version INTEGER NOT NULL,
+      run TEXT NOT NULL UNIQUE, quote TEXT NOT NULL UNIQUE, domain TEXT NOT NULL, session TEXT NOT NULL,
+      settled INTEGER NOT NULL DEFAULT 0, UNIQUE(operation,epoch), UNIQUE(card,version)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS held_card ON holds(card) WHERE settled=0;
+    CREATE UNIQUE INDEX IF NOT EXISTS held_domain ON holds(domain) WHERE settled=0;
+    CREATE UNIQUE INDEX IF NOT EXISTS held_session ON holds(session) WHERE settled=0;
+    CREATE TABLE IF NOT EXISTS costs (
+      fingerprint TEXT NOT NULL REFERENCES holds(fingerprint),
+      pool TEXT NOT NULL, window TEXT NOT NULL, unit TEXT NOT NULL, cost TEXT NOT NULL,
+      PRIMARY KEY (pool,window,fingerprint)
+    )`)
+  const find = db.prepare('SELECT fingerprint,salt,settled FROM holds WHERE fingerprint=?')
+  const insert = db.prepare(`INSERT INTO holds
+    (fingerprint,salt,operation,epoch,card,version,run,quote,domain,session)
+    SELECT :fingerprint,:salt,:operation,:epoch,:card,:version,:run,:quote,:domain,:session
+    WHERE NOT EXISTS (SELECT 1 FROM holds WHERE (card=:card AND version>=:version)
+      OR (operation=:operation AND (epoch>=:epoch OR card<>:card OR domain<>:domain)))`)
+  const release = db.prepare('UPDATE holds SET settled=1 WHERE fingerprint=? AND settled=0')
+  const charge = db.prepare('INSERT INTO costs VALUES (?,?,?,?,?)')
+  const costs = db.prepare('SELECT cost,unit FROM costs JOIN holds USING(fingerprint) WHERE pool=? AND window=? AND settled=0')
+  let closed = false, writing = false
+
+  function reserve(request,capacity) {
+    if (closed || writing) return null
+    writing = true
+    try {
+      const fingerprint = identity(request)
+      if (!fingerprint) return null
+      const job = structuredClone(request)
+      db.exec('BEGIN IMMEDIATE')
+      let row = find.get(fingerprint)
+      if (row?.settled || !available(job,capacity,now())) throw Error('Expired or retired')
+      if (!row) {
+        row = {fingerprint,salt:randomUUID()}
+        const result = insert.run({...row,operation:digest(job.operationId),epoch:job.epoch,
+          card:digest(job.cardId),version:job.version,run:digest(job.runId),quote:digest(job.poolId),
+          domain:digest(job.domain),session:digest(job.sessionId)})
+        if (!result.changes) throw Error('Stale generation')
+        for (const w of job.selection.windows)
+          charge.run(fingerprint,digest(job.selection.poolId),digest(w.windowId),digest(w.unit),String(w.cost))
+      }
+      // Replays are already included, so the new price is counted exactly once.
+      for (const w of job.selection.windows) {
+        const limit = capacity.find(item=>item.windowId===w.windowId)
+        const held = total(job.selection.poolId,w.windowId,w.unit)
+        const left = amount(limit.remaining)-amount(limit.reserved)-held
+        if (left<0n || (Object.hasOwn(limit,'floor') && left<=amount(limit.floor)))
+          throw Error('Insufficient capacity')
+      }
+      db.exec('COMMIT')
+      return {...job,confirmed:true,reservationId:ticket(row)}
+    } catch {
+      try { db.exec('ROLLBACK') } catch {}
+      return null
+    } finally { writing = false }
+  }
+  function total(poolId,windowId,unit) {
+    let held = 0n
+    const expected = digest(unit)
+    for (const line of costs.iterate(digest(poolId),digest(windowId))) {
+      if (line.unit !== expected) throw Error('Conflicting unit')
+      held += amount(line.cost)
+    }
+    return held
+  }
+  function reserved(poolId,windowId,unit) {
+    if (closed || writing || ![poolId,windowId,unit].every(named)) return null
+    try { return Number(String(total(poolId,windowId,unit))+'e-'+scale) }
+    catch { return null }
+  }
+  function match(command, current) {
+    if (closed || writing) return null
+    const fingerprint = identity(command,true)
+    if (!fingerprint) return null
+    if (current) {
+      const at = now()
+      if (!time(at) || at>=command.validUntil) return null
+    }
+    const row = find.get(fingerprint)
+    if (!row || row.settled || command.reservationId!==ticket(row)) return null
+    return row
+  }
+  function isHeld(command) {
+    try { return !!match(command,true) } catch { return false }
+  }
+  function settle(command,proof) {
+    try {
+      if (proof?.writerStopped!==true || proof.reconciled!==true) return false
+      const row = match(command,false)
+      return !!row && release.run(row.fingerprint).changes===1
+    } catch { return false }
+  }
+  function close() {
+    if (!closed) db.close()
+    closed = true
+  }
+  return Object.freeze({reserve,isHeld,reserved,settle,close})
+}

@@ -172,7 +172,7 @@ function budgetSummary(snapshot) {
     <div><h3>额度读数 ${known ? stamp(at) : '未知'}</h3>
       ${known ? `<div class="native-line"><span>实测来源 <strong>${sourceCount}</strong></span>
         <span>有效读数 <strong>${windows}</strong></span><span>退避模型 <strong>${cooling}</strong></span>
-        <span>远端设备 <strong>${remote}</strong></span></div>` : '请重新核对采集时间和统计数据'}
+        <span>上报预算的远端设备 <strong>${remote}</strong></span></div>` : '请重新核对采集时间和统计数据'}
     </div>
     <div><h3>派工许可 <span class="notice">${executionNotice(snapshot)}</span></h3>
       ${known ? `<div class="native-line"><span>需跟进 <strong>${tracked}</strong></span>
@@ -278,11 +278,19 @@ function handoverSummary({ handover, checkedAt, at }) {
     matched+absent+shared === candidates && checked <= matched && matched <= listed &&
     (!candidates || (peers > 0 && pages > 0))
   const ratio = (part, total) => !known ? '未知' : total ? part + ' / ' + total : '0'
+  const {matchPeers,listOnlyPeers,cold,unregistered,unknown} = handover
+  const detailed = known && [matchPeers,listOnlyPeers,cold,unregistered,unknown].every(count) &&
+    matchPeers + listOnlyPeers === peers && cold + unregistered + unknown + checked === matched &&
+    (matchPeers > 0 || !checked && !cold && !unregistered)
+  const coverage = !detailed ? '' : `
+    <span>支持队列核对 ${matchPeers} · 仅支持目录 ${listOnlyPeers}</span>
+    <span>未加载 ${cold} · 未登记 ${unregistered} · 队列未知 ${unknown}</span>
+    ${absent ? '<span class="notice">目录未命中不代表会话不存在，需核对原设备的工作区登记和归档状态</span>' : ''}`
   const note = !fresh ? '请重新核对采集时间' : complete !== true ? '目录核对未完成' : '统计待复核'
   return `<section class="handover native-line" aria-label="会话核对">
     <b>目录匹配 ${ratio(matched,candidates)}</b><b>队列可核 ${ratio(checked,matched)}</b>
     ${known ? `<span>未找到 ${absent} · 重复关联 ${shared}</span>
-      <span class="scan">${peers} 台设备 · ${pages} 页 · ${listed} 条记录</span>${stamp(handover.at)}`
+      <span class="scan">${peers} 台设备 · ${pages} 页 · ${listed} 条记录</span>${stamp(handover.at)}${coverage}`
       : `<span class="notice">${note}</span>`}
   </section>`
 }

@@ -37,3 +37,15 @@ const cached = {
 4. `attempt(row, valid)` 在预占前、预占后及交给执行器前重查 `valid()`、独占授权、设备和价格。用 `isOccupied(cardId, sessionId)` 和 `canBind(grant)` 在变更版本前检查当前账本。写入时仍需原子预占。可选的 `selectionHash` 是由接入方生成的 64 位小写十六进制摘要。迟到回执需要由接入方核对同一选择。
 5. 明确未发的 `hold` 或 `deferred` 允许检查下一张。已签收或结果不明时结束本轮。接收端按操作号和代次去重，同一工作区只允许一个写入方，等待核销后再恢复。接收回调内部仅通知变化，不能等待自己当前的投递完成。
 6. `close()` 撤下核价请求。待移交的事实由原发证方持久保存。重连后重读仍有效的完整快照，禁止回放旧命令。
+
+## 单一预算写入方如何预占
+
+`import { openHolds } from '@elfgzp/dsh-company/holds'` 提供独立的持久化账本。一个共享资金池只能由一个预算服务管理。多个设备把已鉴别身份的请求送到该服务。不要在各设备分别创建同一订阅的账本，不要在网络盘同步 SQLite。
+
+1. 在预算服务所在主机用 `openHolds(privateDbPath)` 打开机主私有数据库。预算服务事先核对授权、实际模型、读数和倍率。账本不负责授予权限。
+2. `reserve(request, capacity)` 的 request 是[执行命令](receiver.md)去掉 reservationId。外层 poolId 是本次唯一报价编号，selection.poolId 是资金池编号。各窗口的 cost 是实际正消耗量。免费通道也应计算独立用量。capacity 必须为每个计费窗口提供且仅提供一份 windowId、unit、sampledAt、validUntil、remaining 和 reserved。其中 reserved 只计外部占用，可选的 floor 为该单位的保留额。
+3. 在同一写事务中按真实池和窗口扣除外部预占、本账本的未核销数量和本次成本。提供 floor 时，剩余量必须严格大于 floor。窗口不全、单位冲突、换绑、低版本重放或并发占用均拒绝。任一窗口失败，整次回滚。
+4. 成功返回原请求字段、唯一的 reservationId 和 confirmed。去掉 confirmed 后得到 command。重试相同请求不会追加占用。用 `isHeld(command)` 确认仍在有效期内。用 `reserved(poolId,windowId,unit)` 看累计占用，返回 null 表示不可核实。
+5. 过期阻止继续使用，但仍要核实是否已消费。预算方拿到原写者停写、独立核销及更新的余额后，调用 `settle(command,{writerStopped:true,reconciled:true})`。相同凭据只能成功一次。保留去重记录，最后调用 `close()`。
+
+运行 `node --test test/holds.test.js` 验证并发连接、重启、跨设备共享、多窗口回滚、保留额和核销。

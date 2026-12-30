@@ -60,3 +60,20 @@ test('invalid or stale diagnostics cannot claim a quote or silently imply zero',
   assert.match(read({quoted:0,nextCheckAt:null}),/完整报价 0/)
   assert.match(read({nextCheckAt:at+1000}),/复查已到期/)
 })
+
+test('reports directory-only hosts separately from queue probes and budget reporters',()=>{
+  const coverage={matchPeers:0,listOnlyPeers:2,unknown:2,cold:0,unregistered:0}
+  const render=extra=>summary({...native,handover:{...handover,...coverage,checked:0,matched:2,absent:5,...extra}})
+  const page=render({})
+  assert.match(page,/仅支持目录 2/)
+  assert.match(page,/支持队列核对 0/)
+  assert.match(page,/队列未知 2/)
+  assert.match(page,/目录未命中不代表会话不存在/)
+  const mixed=render({matchPeers:1,listOnlyPeers:1,unknown:0,cold:1,unregistered:1})
+  assert.match(mixed,/未加载 1/)
+  assert.match(mixed,/未登记 1/)
+  for(const patch of [{matchPeers:2},{unknown:3},{cold:-1},{unknown:'hidden-value'},{complete:false}]){
+    assert.doesNotMatch(render(patch),/仅支持目录|支持队列核对|hidden-value/)
+  }
+  assert.match(resources({...native,budgetHealth}),/上报预算的远端设备 1/)
+})
