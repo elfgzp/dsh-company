@@ -88,10 +88,24 @@ export function openDesk({resources,slots,deviceId,bindings}){
       if(!first&&g.items.every(item=>reviewed.has(stage(item))))finished.push(...g.items)
       return {...g,first:first??g.items.find(due)}
     }).sort((a,b)=>a.first&&b.first?compare(a.first,b.first):Number(!!b.first)-Number(!!a.first))
+    // Bound positions can check independent controllers concurrently. Keep
+    // both registration paths (explicit session or creation) out of this pass.
+    const bound=new Map()
+    const enrolled=ordered.filter(g=>g.spec)
+    const width=8
+    for(let i=0;i<enrolled.length;i+=width){
+      if(closed||invalid||rescan)return false
+      await Promise.all(enrolled.slice(i,i+width).map(async({spec})=>{
+        try{bound.set(spec,await slots.resolve(spec,true))}
+        catch{bound.set(spec,{state:'uncertain'})}
+      }))
+    }
     for(const {project,role,spec,state,items,first} of ordered){
       if(closed||invalid||rescan)return false
-      let slot={state}
-      if(spec){
+      let slot=spec?bound.get(spec):{state}
+      if(spec&&slot.state==='unbound'&&(spec.allowCreate===true||spec.sessionId)){
+        // Roster authority may have changed while the probes were in flight.
+        if(revision!==JSON.stringify(read()))return false
         try{slot=await slots.resolve(spec)}catch{slot={state:'uncertain'}}
       }
       next.push({project,role,state:slot.state,count:items.length,head:first?.id??null})

@@ -130,7 +130,7 @@ export function openSlots(ctx, { dir, deviceId }) {
     const read = db.prepare('SELECT session,ready FROM slots WHERE slot=?')
     const claim = db.prepare('INSERT INTO slots(slot,session,ready) VALUES(?,?,?) ON CONFLICT DO NOTHING')
     const complete = db.prepare('UPDATE slots SET ready=1 WHERE slot=? AND session=? AND ready=0')
-    async function resolve(input) {
+    async function resolve(input, existingOnly = false) {
       let id, created = false
       const result = state => ({ state, ...(id ? { sessionId: id } : {}), created })
       try {
@@ -142,7 +142,7 @@ export function openSlots(ctx, { dir, deviceId }) {
         current()
         let row = read.get(key)
         if (!row) {
-          if (!sessionId && spec.allowCreate !== true) return result('unbound')
+          if (existingOnly || (!sessionId && spec.allowCreate !== true)) return result('unbound')
           id = sessionId
           const problem = placement(ctx, workspaceId, id)
           if (problem) return result(problem)

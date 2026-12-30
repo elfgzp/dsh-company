@@ -245,3 +245,80 @@ test('new urgent versions bypass a past round but busy and ambiguous inputs stil
  await f.desk.refresh()
  assert.equal(f.desk.candidates()[0].version,2)
 })
+
+test('independent slow bound positions fit a single read deadline and retain priority order',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:100000})
+ const specs=Array.from({length:5},(_,i)=>({...slot,project:'p'+i,workspaceId:'w'+i}))
+ const rows=specs.map(({project},i)=>({...one,project,id:'item'+i,priority:10-i}))
+ const calls=[]
+ const desk=openDesk({
+   deviceId:'machine',bindings:()=>specs,
+   resources:{demand:()=>({release,rows}),onUpdate:()=>()=>{}},
+   slots:{async resolve({workspaceId},existingOnly){
+     calls.push([workspaceId,existingOnly])
+     if(workspaceId==='w0'||workspaceId==='w1')await new Promise(r=>setTimeout(r,1400))
+     return {state:'idle',sessionId:'s-'+workspaceId}
+   }}
+ })
+ t.after(()=>desk.close())
+ const scan=desk.refresh()
+ await new Promise(done=>setImmediate(done))
+ assert.equal(calls.length,5)
+ assert(calls.every(([,existingOnly])=>existingOnly===true))
+ assert.deepEqual(desk.candidates(),[])
+ t.mock.timers.tick(1400)
+ await new Promise(done=>setImmediate(done))
+ assert.deepEqual(desk.candidates().map(x=>x.id),rows.map(x=>x.id))
+ assert.equal(await scan,true)
+ assert.equal(calls.length,5)
+})
+
+test('unbound positions are registered serially and never after a silent roster withdrawal',async t=>{
+ const specs=[slot,{...slot,project:'build',workspaceId:'work2',sessionId:'existing'}]
+ const rows=[one,{...one,project:'build',id:'b',priority:3}]
+ const claims=[]
+ let active=0,peak=0,withdraw=false
+ const desk=openDesk({
+   deviceId:'machine',bindings:()=>specs,
+   resources:{demand:()=>({release,rows}),onUpdate:()=>()=>{}},
+   slots:{async resolve(spec,existingOnly){
+     if(existingOnly){
+       if(withdraw)specs.length=0
+       return {state:'unbound'}
+     }
+     claims.push(spec.project)
+     peak=Math.max(peak,++active)
+     await new Promise(done=>setImmediate(done))
+     active--
+     return {state:'idle',sessionId:'s-'+spec.workspaceId}
+   }}
+ })
+ t.after(()=>desk.close())
+ await desk.refresh()
+ assert.deepEqual(claims,['design','build'])
+ assert.equal(peak,1)
+ withdraw=true
+ await desk.refresh()
+ assert.deepEqual(claims,['design','build'])
+ assert.deepEqual(desk.candidates(),[])
+})
+
+test('a roster update during parallel probes drops stale heads and skips obsolete registrations',async t=>{
+ const f=fixture(t)
+ f.bindings=Array.from({length:12},(_,i)=>({...slot,project:'p'+i,workspaceId:'w'+i}))
+ f.rows=f.bindings.map(({project},i)=>({...one,project,id:'item'+i,priority:20-i}))
+ let release
+ const paused=new Promise(done=>{release=done})
+ f.before=()=>paused
+ const scan=f.desk.refresh()
+ await new Promise(done=>setImmediate(done))
+ assert(f.reads.length>1&&f.reads.length<12)
+ const probed=f.reads.length
+ f.bindings=[]
+ f.update()
+ release()
+ await scan
+ assert.equal(f.reads.length,probed)
+ assert.deepEqual(f.desk.candidates(),[])
+ assert(f.desk.snapshot().every(x=>x.state==='unbound'))
+})

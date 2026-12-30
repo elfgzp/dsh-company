@@ -234,3 +234,19 @@ test('wait for a deferred permission write and recheck ownership before naming',
     assert.equal(f.calls.rename.length, lose ? 0 : 1)
   }
 })
+
+test('a bound-only scan cannot register, create or repair a missing binding', async t => {
+  const f=fixture(t), slots=f.open()
+  f.seed('first')
+  const spec={...role,sessionId:'first'}
+  for(const input of [spec,create]){
+    assert.deepEqual(await slots.resolve(input,true),{state:'unbound',created:false})
+    assert.equal((await slots.resolve(role)).state,'unbound')
+  }
+  assert.equal(f.calls.create.length,0)
+  assert.equal((await slots.resolve(spec)).state,'idle')
+  assert.equal((await slots.resolve(create,true)).sessionId,'first')
+  assert.equal((await slots.resolve({...spec,sessionId:'other'},true)).state,'conflict')
+  f.agents.get('first').inbox.nextTurn.push({})
+  assert.equal((await slots.resolve(spec,true)).state,'busy')
+})
