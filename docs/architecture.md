@@ -62,8 +62,10 @@ flowchart TD
 2. **确认绑定。** 仅跟进当前订阅、已有可复用会话且明确停写的候选。同步回调 `authority({ card, candidate, subscription })` 复核最新授权和独占范围，完成外部资源预占后返回绑定。拒绝时可跳过当前卡。绑定包含 `confirmed: true`、`cardId`、`version`、`deviceId`、`sessionId`、`poolId`、`domain`、`reservationId`、`operationId`、`runId`、`epoch` 和 `validUntil`。
 3. **先记账，再受理。** `dispatchOnce` 通过 `/dispatch` 子路径导出。它重新核对候选与绑定，先写入本地执行记录，只有新绑定才调用 `acceptIfIdle(command)`。执行端要原子检查会话和队列、拒绝忙时排队，并在产生副作用前持久记录操作与代次。执行端应验证授权仍有效。接入方负责调用超时和资源预占的核销。
 4. **区分拒绝与结果未知。** 本地 `hold`、`occupied`、`duplicate` 表示本次没有重新投递，可检查下一个候选。已受理或结果不明时停止本轮移交。通过 `onResult`、`onError` 跟进。遇到 `reconcile`，用 `readAttempt(operationId)` 核对原执行，保留预占和写入保护。断线、超时或重复事件都不能证明原执行已经停止。
-5. **校验回执。** 执行端返回与绑定一致的 `accepted` 回执。后续调用 `receipt(event)`，序号 `sequence` 从 1 递增，有缺口先补查。受理后仍需 `tool.result` 携带 `evidenceRef` 和未过期的 `activeUntil` 才能确认正在执行。只有 `stopped` 同时确认 `writerStopped` 和 `reconciled` 后才可释放写入保护。下一次接管同一操作使用更高代次和新的运行号。
+5. **校验回执。** 执行端返回与绑定一致的 `accepted` 回执。后续调用 `receipt(event)`，序号 `sequence` 从 1 递增，有缺口先补查。受理后仍需 `tool.result` 携带 `evidenceRef` 和未过期的 `activeUntil` 才能确认正在执行。只有 `stopped` 同时确认 `writerStopped` 和 `reconciled` 后才可释放写入保护。独立核销可按命令停写。按轮次停写时须匹配轮次和起始位置，若提供 `toolSeq` 还须匹配最近一次确认的工具位置。
 6. **回到原卡。** 同一 SQLite 事务更新执行记录、原卡和阶段订阅，保留来源版本和事件摘要。仅同版原会话的有效证据可展示执行中。新版原单、暂停、验收和终态优先。 `followAttempt` 将已签收的命令与真实轮次、起始序号和工具序号绑定。无游标的旧格式只允许签收后的首个结果。失去观察或证据过期时立即撤下执行中并保留写入保护。到授权期限仍没有签收或工具结果时进入阻塞复核。回执不会授予下一次执行权限。调用 `await instance.settled()` 等待当前移交调用结束，业务验收仍需独立回执。停用时执行 `await instance.close()`。
+
+同一张原卡在同一写入域内续办，须使用更高执行代次和新的运行号，变更操作号仍需复核。发送端按每个操作当前保留的记录校验。同操作续办会覆盖早期运行号，接收端仍须持久查重，签发方负责保留完整核销历史。
 
 ## 阻塞、原题和本人确认
 

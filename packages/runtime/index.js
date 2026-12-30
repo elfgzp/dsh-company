@@ -31,13 +31,23 @@ export function bindJournal(db, { check, project, now } = {}) {
   const save = db.prepare('INSERT OR REPLACE INTO attempts VALUES (?, ?)')
   const seen = db.prepare('SELECT fact FROM receipts WHERE id = ? AND epoch = ? AND sequence = ?')
   const record = db.prepare('INSERT INTO receipts VALUES (?, ?, ?, ?)')
+  // An active writer excludes the entire domain, session or card. After
+  // release, only the same card in the same domain must advance its epoch
+  // and use a fresh run, even if the issuer changes the operation id.
   const occupied = db.prepare(`
     SELECT 1 FROM attempts
-    WHERE json_extract(state, '$.phase') <> 'released'
-      AND (COALESCE(json_extract(state, '$.domain'), id) = ?
-        OR json_extract(state, '$.sessionId') = ?
-        OR json_extract(state, '$.cardId') = ?)
+    WHERE (json_extract(state, '$.phase') <> 'released'
+      AND (COALESCE(json_extract(state, '$.domain'), id) = :domain
+        OR json_extract(state, '$.sessionId') = :sessionId
+        OR json_extract(state, '$.cardId') = :cardId))
+      OR (json_extract(state, '$.cardId') = :cardId
+        AND COALESCE(json_extract(state, '$.domain'), id) = :domain
+        AND (json_extract(state, '$.epoch') >= :epoch OR json_extract(state, '$.runId') = :runId))
     LIMIT 1`)
+  function unavailable(domain, { sessionId, cardId, epoch, runId }) {
+    return !!occupied.get({domain, sessionId:sessionId ?? null, cardId:cardId ?? null,
+      epoch:epoch ?? null, runId:runId ?? null})
+  }
   const reserved = db.prepare('SELECT 1 FROM reservations WHERE id=?')
   const reserve = db.prepare('INSERT OR IGNORE INTO reservations VALUES (?)')
   const read = id => JSON.parse(load.get(id)?.state ?? 'null')
@@ -66,7 +76,7 @@ export function bindJournal(db, { check, project, now } = {}) {
 
   return {
     read,
-    isOccupied: (cardId, sessionId) => !!occupied.get(null, sessionId ?? null, cardId),
+    isOccupied: (cardId, sessionId) => unavailable(null, { cardId, sessionId }),
     // Read-only preflight before advancing an imported source revision.
     // grant() repeats the checks inside its write transaction.
     canBind(binding) {
@@ -76,7 +86,7 @@ export function bindJournal(db, { check, project, now } = {}) {
         const domain = binding.domain ?? binding.operationId
         return validHash(binding.selectionHash) && typeof domain === 'string' && !!domain.trim() && domain.trim() === domain &&
           (!old?.domain || domain === old.domain) && (!old?.cardId || old.cardId === binding.cardId) &&
-          !occupied.get(domain,binding.sessionId,binding.cardId ?? null) &&
+          !unavailable(domain, binding) &&
           (binding.reservationId == null || !reserved.get(binding.reservationId))
       } catch { return false }
     },
@@ -101,7 +111,7 @@ export function bindJournal(db, { check, project, now } = {}) {
       const domain = binding.domain ?? binding.operationId
       if (typeof domain !== 'string' || !domain.trim() || domain !== domain.trim() ||
           (old?.domain && old.domain !== domain) || (old?.cardId && old.cardId !== binding.cardId)) throw new Error('Invalid write domain')
-      if (occupied.get(domain, state.sessionId, binding.cardId ?? null)) return { status: 'occupied' }
+      if (unavailable(domain, binding)) return { status: 'occupied' }
       if (binding.reservationId != null && !reserve.run(binding.reservationId).changes) return { status: 'occupied' }
       if (binding.selectionHash !== undefined) {
         if (!validHash(binding.selectionHash))

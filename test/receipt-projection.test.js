@@ -74,7 +74,11 @@ test('a previously seen tool cannot restart activity after losing observation',a
   assert.equal(row().active,false)
   assert.equal(app.registry().subscriptions[0].status,'blocked')
   assert.equal(app.readAttempt('step').sequence,4)
-  assert.equal(app.receipt(event(5,{type:'stopped',writerStopped:true,reconciled:true})).status,'applied')
+  const stopped={type:'stopped',writerStopped:true,reconciled:true}
+  // The default fixture cursor (9) predates the renewal at 10.
+  assert.equal(app.receipt(event(5,stopped)).status,'ignored')
+  assert.equal(row().writerStopped,false)
+  assert.equal(app.receipt(event(5,{...stopped,toolSeq:10})).status,'applied')
   assert.equal(row().writerStopped,true)
   assert.equal(row().active,false)
   assert.equal(sent.length,1)
