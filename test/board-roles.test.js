@@ -75,3 +75,38 @@ test('follow-up display escapes labels and never emits routing metadata or unsup
  assert.doesNotMatch(render({reviewSessionState:'unknown-secret'}).html,/unknown-secret/)
  assert.match(render({reviewRole:null}).row,/岗位未知/)
 })
+
+const positions = (cards,extra={})=>renderBoard({cards,mode:'native',at:100,...extra})
+ .match(/<details id="positions"[\s\S]*?<\/details>/)?.[0]??''
+
+test('one position per project and duty, not per card, with a verified head preferred',()=>{
+ const busy={...card,project:'Second',reviewSessionState:'busy'}
+ const queued={...card,reviewSessionState:'waiting'}
+ const list=positions([queued,busy,card,busy,{...card,paused:true},{...card,needsOwner:true}])
+ assert.match(list,/岗位会话 · 2/)
+ assert.equal(list.match(/data-position=/g).length,2)
+ assert.match(list,/data-position="0" data-focus="2"/)
+ assert.match(list,/data-position="1" data-focus="1"/)
+ assert.equal(list.match(/2 张/g).length,2)
+ assert.match(list,/业务派工未开启/)
+ assert.match(list,/忙碌，不追加消息/)
+ assert.match(list,/空闲，待核许可/)
+ assert(!list.includes(reviewLink.ref))
+ assert.doesNotMatch(list,/打开当前会话|data-session-ref/)
+})
+
+test('a current card, a waiting position and an unverified command remain distinct',()=>{
+ const live={...card,role:'Coordinator',active:true,status:'in_progress',sessionId:'hidden',executionUntil:101,sessionLink}
+ const list=positions([card,live],{executionConnected:true})
+ assert.match(list,/data-position="0" data-focus="1"/)
+ assert.match(list,/本岗执行中/)
+ assert.doesNotMatch(list,/空闲|业务派工未开启|hidden|Review host/)
+ assert.equal(positions([{...live,executionUntil:100}]),'')
+ assert.equal(positions([{...live,sessionId:null}]),'')
+ assert.equal(positions([card],{mode:'shadow'}),'')
+ assert.equal(positions([{...card,status:'done'}]),'')
+ assert.match(positions([card,{...card,reviewSessionState:'busy'}]),/状态待核实/)
+ assert.match(positions([card,card]),/状态待核实/)
+ assert.match(positions([{...card,reviewSessionState:'waiting'}]),/按优先级轮候/)
+ assert.doesNotMatch(positions([{...card,reviewRole:'<img src=x>',project:'</button>',reviewSessionState:'secret'}]),/<img |secret/)
+})

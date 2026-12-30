@@ -107,10 +107,49 @@ function sessionAction(card, state, review) {
   </div>`
 }
 
-function taskRow({card, state, index, project, priority, review}) {
+// This is a snapshot index. A position can be busy outside this queue.
+// Only existing card actions can resolve a session reference.
+function positionIndex(items, snapshot) {
+  const groups = new Map()
+  for (const item of items) {
+    const {card,project,review,state} = item
+    if (card.paused === true || card.needsOwner === true || !has(card.project)) continue
+    const running = state === 'running'
+    const role = running ? card.role : review && card.reviewRole
+    if (typeof role !== 'string' || !role.trim()) continue
+    const key = JSON.stringify([project,role.trim()])
+    if (!groups.has(key)) groups.set(key,{id:groups.size, name:text(card.project),role:text(role.trim()),rows:[]})
+    const group = groups.get(key)
+    item.position = group.id
+    group.rows.push(item)
+  }
+  if (!groups.size) return ''
+  const list = Array.from(groups.values(),({id,name,role,rows}) => {
+    const running = rows.find(item => item.state === 'running')
+    const heads = rows.filter(r => r.card.reviewSessionState === 'idle')
+    const other = rows.filter(r => r.review && r.card.reviewSessionState !== 'waiting')
+    const conflict = heads.length > 1 || new Set(other.map(r => r.review.label)).size > 1 ||
+      (other.length > 0 && !heads.length && other.length !== rows.length)
+    const focus = running ?? (conflict ? null : heads[0]) ?? rows[0]
+    const label = running ? '本岗执行中' : conflict ? '状态待核实' : focus.review.label
+    return `<button type="button" data-position="${id}" data-focus="${focus.index}" aria-pressed="false">
+      <span class="line"><b>${role}</b><span>${rows.length} 张</span></span>
+      <span class="position-project">${name}</span><span class="position-state">${label}</span>
+    </button>`
+  })
+  const help = snapshot.executionConnected !== true ? '业务派工未开启，岗位只做复核。' :
+    items.some(i=>i.state==='running') ? '执行状态以当前卡片的工具回执为准。' : '还没有已核实的业务执行。'
+  return `<details id="positions" class="panel">
+    <summary>岗位会话 · ${groups.size}<span>${help}</span></summary>
+    <p>选择岗位筛选未结任务，在详情中查看已有会话。忙碌时不追加消息。</p>
+    <div class="position-list">${list.join('')}</div>
+  </details>`
+}
+
+function taskRow({card, state, index, project, priority, review, position}) {
   const role = text(card.role,review ? '跟进 · '+review.role : '岗位未知')
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
-    data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
+    ${position == null ? '' : 'data-post="'+position+'" '}data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
     <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${role}</span>
       ${priority ? `<b>${priority}</b>` : ''}${machine(card.sessionLink)}<code>${text(card.id,'')}</code></span>
@@ -423,6 +462,7 @@ export function renderBoard(snapshot = {}) {
   ${snapshot.mode === 'shadow' && Number.isSafeInteger(snapshot.subscriptionCount) ? `<p class="muted">拟跟进 ${snapshot.subscriptionCount} 张卡 · 仅对照，未派发</p>` : ''}
   <section id="metrics" aria-label="全部任务概览">${metrics.map(([state,label]) => `<button class="${state}" data-filter="${state}" aria-pressed="${state==='all'}">
     <span>${icon(state)}${label}</span><strong>${state==='all' ? items.length : items.filter(i=>i.state===state).length}</strong></button>`).join('')}</section>
+  ${native ? positionIndex(items,snapshot) : ''}
   <div id="work" class="grid">
     <section class="panel results"><div class="tools">
       <div class="line"><h2><span id="heading">任务列表</span> <span id="count" aria-live="polite">${items.length}</span></h2>
@@ -455,6 +495,9 @@ const metrics = [...el('metrics').children]
 const rows = [...el('rows').children]
 const events = [...el('events').children]
 const details = [...el('detail').querySelectorAll('article')]
+const positions = el('positions')
+const posts = positions ? [...positions.querySelectorAll('button[data-position]')] : []
+let position = ''
 const query = el('query')
 const statusFilter = el('status')
 const project = el('project')
@@ -473,6 +516,7 @@ function restoreSelection(ref, saved) {
   const tab = tabs.find(t => t.dataset.view === saved.view)
   if (!tab || !option || ![...statusFilter.options].some(o => o.value === saved.status)) return
   tab.click()
+  position = ''
   project.value = option.value
   statusFilter.value = saved.status
   query.value = saved.query
@@ -572,14 +616,17 @@ function refresh() {
   const inbox = view === 'inbox'
   const term = query.value.trim().toLowerCase()
   const state = statusFilter.value
-  const filtered = !!term || project.value !== '' || state !== 'all'
-  el('heading').textContent = trace ? '回调时间线' : inbox ? '待本人处理' : '任务列表'
+  for (const post of posts) post.setAttribute('aria-pressed',post.dataset.position === position)
+  const filtered = position !== '' || !!term || project.value !== '' || state !== 'all'
+  const duty = posts.find(post=>post.dataset.position === position)
+  el('heading').textContent = trace ? '回调时间线' : inbox ? '待本人处理' :
+    duty ? duty.querySelector('b').textContent + ' · 任务' : '任务列表'
   el('clear').disabled = !filtered
   el('rows').hidden = trace
   el('events').hidden = !trace
   for (const button of metrics) button.setAttribute('aria-pressed',button.dataset.filter === state)
   for (const row of rows) {
-    row.hidden = (inbox && row.dataset.inbox !== 'yes') ||
+    row.hidden = (position !== '' && row.dataset.post !== position) || (inbox && row.dataset.inbox !== 'yes') ||
       (project.value !== '' && row.dataset.project !== project.value) ||
       (state === 'paused' ? row.dataset.paused !== 'yes' : state !== 'all' && row.dataset.state !== state) ||
       (term !== '' && !terms[row.dataset.index].includes(term))
@@ -594,7 +641,20 @@ function refresh() {
 }
 
 for (const item of [...events,...rows]) item.addEventListener('click',() => select(item,true))
+for (const post of posts) post.addEventListener('click', () => {
+  if (position === post.dataset.position) return resetFilters()
+  const row = rows[Number(post.dataset.focus)]
+  if (!row || row.dataset.post !== post.dataset.position) return
+  position = post.dataset.position
+  project.value = row.dataset.project
+  statusFilter.value = 'all'
+  query.value = ''
+  refresh()
+  select(row,true)
+  if (!compact.matches) row.scrollIntoView({block:'nearest'})
+})
 function resetFilters() {
+  position = ''
   query.value = project.value = ''
   statusFilter.value = 'all'
   refresh()
@@ -604,6 +664,7 @@ for (const tab of tabs) tab.addEventListener('click', () => {
   cancelJump()
   view = tab.dataset.view
   for (const button of tabs) button.setAttribute('aria-pressed',tab === button)
+  if (positions) positions.hidden = view !== 'board'
   el('metrics').hidden = view !== 'board'
   el('work').hidden = view === 'resources'
   el('resources').hidden = view !== 'resources'
@@ -615,7 +676,7 @@ for (const button of metrics) button.addEventListener('click', () => {
   else refresh()
 })
 query.addEventListener('input',refresh)
-project.addEventListener('change',refresh)
+project.addEventListener('change',() => { position = ''; refresh() })
 statusFilter.addEventListener('change',refresh)
 el('clear').addEventListener('click',resetFilters)
 el('close').addEventListener('click',() => sheet.close())
@@ -665,6 +726,16 @@ main{padding:22px 0 40px}
 .handover{grid-column:1/-1;border-top:1px solid var(--line);padding-top:8px;color:var(--muted)}
 .handover .scan{margin-left:auto}
 .handover time{font-size:inherit}
+#positions{margin:0 0 18px;padding:0 18px}
+#positions summary{cursor:pointer;line-height:1.6;font-weight:650;padding:12px 0}
+#positions summary span,#positions p,.position-project{color:var(--muted);font-size:13px;font-weight:400}
+#positions summary span{margin-left:14px}
+.position-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;padding:12px 0 16px}
+.position-list button{display:grid;min-width:0;gap:4px;border-radius:10px;padding:12px;background:var(--wash);border:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+.position-list button[aria-pressed=true],.position-list button:hover{background:var(--tint);border-color:var(--mint)}
+.position-list .line span{color:var(--muted);font-size:13px;flex-shrink:0}
+.position-state{font-size:13px;color:var(--mint);font-weight:600}
+@media(max-width:620px){#positions{padding:0 12px}#positions summary span{display:block;margin:4px 0 0}.position-list{grid-template-columns:repeat(2,minmax(0,1fr))}.position-list button{padding:9px}.position-list button:only-child{grid-column:1/-1}}
 #metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
 .panel,#metrics button{background:var(--paper);border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #0c344004}
 #metrics button{text-align:left;padding:16px 19px;border-top:3px solid transparent;background-clip:padding-box}
