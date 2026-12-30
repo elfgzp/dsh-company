@@ -49,3 +49,9 @@ const cached = {
 5. 过期阻止继续使用，但仍要核实是否已消费。预算方拿到原写者停写、独立核销及更新的余额后，调用 `settle(command,{writerStopped:true,reconciled:true,accountedAt})`。`accountedAt` 是严格晚于预占且不晚于当前的毫秒时间。旧版无时间基准的记录保持占用，需由原预算方独立对账。相同凭据只能成功一次。保留去重记录，最后调用 `close()`。
 
 运行 `node --test test/holds.test.js` 验证并发连接、重启、跨设备共享、多窗口回滚、保留额和核销。
+
+## 按窗口估算基础成本
+
+`@elfgzp/dsh-company/budget/estimate` 导出 `estimateWindows(windows, multiplier)`。每个窗口提供 windowId、unit、total、reserved 和 baseCosts。调用方先核实订阅、路线和结算批次，确保每个窗口都来自同一批已结算的任务。缺样本或混用已乘倍率的费用时不要报价。
+
+函数按数值排序，用从 1 开始的第 ceil(0.9 × 样本数) 个值作为基础成本。同一批窗口的计量单位和样本数必须一致。估算结果保留原单位，返回的 cost 仍是基础值。非用量窗口的实际扣用由下游乘一次倍率。以 tokens 计量时，即使倍率为零也须核对每个窗口的正用量。输入不完整或费用不合法时返回 null，不产生授权和预占。
