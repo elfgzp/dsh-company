@@ -107,13 +107,19 @@ function sessionAction(card, state, review) {
   </div>`
 }
 
-function taskRow({card, state, index, project, priority, review}) {
+function blockerStep(card) {
+  if (card.paused === true) return '等待明确恢复后再核对'
+  return text(card.next,card.needsOwner === true ? '待本人确认，请核对阻塞原因' : '核对阻塞原因和最近的回调记录')
+}
+
+function taskRow({card, state, index, project, priority, review, step}) {
   const role = text(card.role,review ? '跟进 · '+review.role : '岗位未知')
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
     data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
     <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${role}</span>
       ${priority ? `<b>${priority}</b>` : ''}${machine(card.sessionLink)}<code>${text(card.id,'')}</code></span>
+    ${step ? `<span class="step">下一步 · ${step}</span>` : ''}
   </button>`
 }
 
@@ -130,7 +136,7 @@ function eventRow({card,index,event}) {
   </button>`
 }
 
-function details({card,state,events,index,checkedAt,priority,review}) {
+function details({card,state,events,index,checkedAt,priority,review,step}) {
   const trace = events.map(event => `<li><div class="line"><b>${eventLabel(event.type)}</b>${stamp(event.at)}</div>
     <div class="note">${text(event.decision,'未提供结论')}</div></li>`).join('')
   const reason = card.paused === true ? '暂停原因' : ({
@@ -144,7 +150,7 @@ function details({card,state,events,index,checkedAt,priority,review}) {
     <div class="summary ${state}">
       ${state === 'unverified' && card.paused !== true ? '<strong>缺少活跃会话证据</strong>' : ''}
       <h3>${reason}</h3><div class="note">${text(card.reason)}</div>
-      <h3>下一步</h3><div class="note">${card.paused === true ? '等待明确恢复后再核对' : text(card.next)}</div>
+      <h3>下一步</h3><div class="note">${step ?? (card.paused === true ? '等待明确恢复后再核对' : text(card.next))}</div>
       ${card.paused !== true && valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
     </div>
     ${sessionAction(card,state,review)}
@@ -353,6 +359,16 @@ function nativeSummary(snapshot, inbox) {
   </section>`
 }
 
+function actionGuide(items) {
+  const running = items.some(item => item.state === 'running')
+  const blocked = items.some(item => item.state === 'blocked')
+  if (running && !blocked) return ''
+  return `<div id="action-guide" class="muted">
+    <p>${running ? '选择阻塞任务，查看原因和下一步。' : '暂无可核实的执行回执。登记跟进不计入执行中。'}</p>
+    ${blocked ? `<button type="button" id="show-blocked" aria-controls="rows">查看全部阻塞${icon('next')}</button>` : ''}
+  </div>`
+}
+
 function latest(a,b) {
   if (!valid(a.at)) return valid(b.at) ? 1 : 0
   return valid(b.at) ? b.at - a.at : -1
@@ -361,22 +377,24 @@ function latest(a,b) {
 export function renderBoard(snapshot = {}) {
   snapshot ??= {}
   const checkedAt = snapshot.checkedAt ?? snapshot.at
+  const native = snapshot.mode === 'native'
   const projects = new Map()
   const items = list(snapshot.cards).map((card,index) => {
     const name = has(card.project) ? String(card.project) : ''
     if (!projects.has(name)) projects.set(name,projects.size)
     const priority = text(has(card.priorityLabel) ? card.priorityLabel : card.priority, '')
     const state = stateOf(card,checkedAt)
-    return {card, index, priority, checkedAt, project:projects.get(name), state, review:reviewInfo(card,state), events:list(card.events).sort(latest)}
+    const step = native && state === 'blocked' ? blockerStep(card) : null
+    return {card, index, priority, checkedAt, step, project:projects.get(name), state, review:reviewInfo(card,state), events:list(card.events).sort(latest)}
   })
   const events = items.flatMap(({card,index,events}) => events.map(event => ({card,index,event})))
     .sort((a,b) => latest(a.event,b.event))
   const inbox = items.filter(({card}) => card.needsOwner === true).length
   const views = [['board','工作台'],['inbox','收件箱'],['trace','流程追踪'],['resources','资源']]
-  const native = snapshot.mode === 'native'
   const mode = new Map([['native','原生模式'],['shadow','影子模式'],['live','运行快照'],['demo','演示数据']]).get(snapshot.mode) || '模式未知'
   const age = valid(snapshot.at) && valid(snapshot.checkedAt) && snapshot.checkedAt >= snapshot.at
     ? ' · 读取时距采集 ' + Math.floor((snapshot.checkedAt - snapshot.at) / 60000) + ' 分钟' : ''
+  const multipleBlockers = native && items.filter(item => item.state === 'blocked').length > 1
   const metrics = [['all','全部任务'],['running','执行中'],['blocked','阻塞'],['review','待验收']]
   return `<!doctype html>
 <html lang="zh-CN"><head>
@@ -394,6 +412,7 @@ export function renderBoard(snapshot = {}) {
   ${snapshot.mode === 'shadow' && Number.isSafeInteger(snapshot.subscriptionCount) ? `<p class="muted">拟跟进 ${snapshot.subscriptionCount} 张卡 · 仅对照，未派发</p>` : ''}
   <section id="metrics" aria-label="全部任务概览">${metrics.map(([state,label]) => `<button class="${state}" data-filter="${state}" aria-pressed="${state==='all'}">
     <span>${icon(state)}${label}</span><strong>${state==='all' ? items.length : items.filter(i=>i.state===state).length}</strong></button>`).join('')}</section>
+  ${native ? actionGuide(items) : ''}
   <div id="work" class="grid">
     <section class="panel results"><div class="tools">
       <div class="line"><h2><span id="heading">任务列表</span> <span id="count" aria-live="polite">${items.length}</span></h2>
@@ -408,7 +427,9 @@ export function renderBoard(snapshot = {}) {
       <p id="empty" class="empty" hidden></p>
     </section>
     <aside id="aside" class="panel" aria-label="任务详情">
-      <div id="detail"><div class="detail-head"><b>任务详情</b><button id="close" aria-label="关闭详情">${icon('close')}</button></div>
+      <div id="detail"><div class="detail-head"><b>任务详情</b>
+        ${multipleBlockers ? `<button type="button" id="next-blocked" hidden>下一张阻塞${icon('next')}</button>` : ''}
+        <button id="close" aria-label="关闭详情">${icon('close')}</button></div>
         <p class="empty" id="hint">选择任务查看详情</p>${items.map(details).join('')}</div>
     </aside>
   </div>
@@ -431,6 +452,7 @@ const statusFilter = el('status')
 const project = el('project')
 const compact = window.matchMedia('(max-width: 860px)')
 const sheet = el('sheet')
+const nextBlocked = el('next-blocked')
 let view = 'board'
 let current = null
 let jumping
@@ -557,6 +579,7 @@ function refresh() {
   }
   if (trace) for (const event of events) event.hidden = rows[event.dataset.index].hidden
   const visible = (trace ? events : rows).filter(row => !row.hidden)
+  if (nextBlocked) nextBlocked.hidden = view !== 'board' || state !== 'blocked' || visible.length < 2
   el('count').textContent = visible.length
   el('empty').hidden = visible.length > 0
   el('empty').textContent = filtered ? '没有匹配的记录，请调整筛选条件。' :
@@ -576,6 +599,7 @@ for (const tab of tabs) tab.addEventListener('click', () => {
   view = tab.dataset.view
   for (const button of tabs) button.setAttribute('aria-pressed',tab === button)
   el('metrics').hidden = view !== 'board'
+  if (el('action-guide')) el('action-guide').hidden = view !== 'board'
   el('work').hidden = view === 'resources'
   el('resources').hidden = view !== 'resources'
   if (view !== 'resources') resetFilters()
@@ -584,6 +608,22 @@ for (const button of metrics) button.addEventListener('click', () => {
   statusFilter.value = button.dataset.filter
   if (statusFilter.value === 'all') resetFilters()
   else refresh()
+})
+el('show-blocked')?.addEventListener('click', () => {
+  query.value = project.value = ''
+  statusFilter.value = 'blocked'
+  refresh()
+  const first = rows.find(row => !row.hidden && row.dataset.paused !== 'yes') ?? current
+  select(first)
+  first?.focus()
+})
+nextBlocked?.addEventListener('click', () => {
+  const visible = rows.filter(row => !row.hidden)
+  if (nextBlocked.hidden || !visible.includes(current)) return
+  const next = visible[(visible.indexOf(current) + 1) % visible.length]
+  select(next)
+  if (sheet.open) sheet.scrollTop = 0
+  else next.scrollIntoView({block:'nearest'})
 })
 query.addEventListener('input',refresh)
 project.addEventListener('change',refresh)
@@ -643,6 +683,11 @@ main{padding:22px 0 40px}
 #metrics span{font-size:14px;color:var(--muted);font-weight:600}
 #metrics svg{color:var(--tone,var(--mint))}
 #metrics strong{display:block;color:var(--tone,var(--ink));font-size:32px;line-height:1.2;margin-top:6px}
+#action-guide{display:flex;align-items:center;gap:4px 12px;margin:-6px 0 14px;flex-wrap:wrap}
+#action-guide p{flex:1 1 230px}
+#show-blocked,#next-blocked{display:inline-flex;gap:4px;align-items:center;justify-content:center;padding:6px 12px;min-height:38px;border-radius:9px;color:var(--mint);background:var(--tint);font-weight:600}
+#show-blocked svg,#next-blocked svg{width:15px}
+#next-blocked{margin-left:auto;font-size:13px}
 .grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(330px,1fr);gap:20px;align-items:start}
 .panel{min-width:0}
 .line{justify-content:space-between}
@@ -659,6 +704,7 @@ input{padding-left:36px}
 .row .line{align-items:flex-start}
 .title{font-weight:650;font-size:15px}
 .meta{margin-top:7px;justify-content:start;align-items:baseline;gap:12px;flex-wrap:wrap;row-gap:4px}
+.step{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--ink);font-size:13px;margin-top:7px}
 .meta code{margin-left:auto}
 .meta b{font-size:12px}
 .badge{display:inline-flex;color:var(--tone,var(--muted));background:var(--bg,var(--wash));border-radius:7px;font-size:12px;padding:3px 9px;font-weight:650;flex-shrink:0;gap:5px}
@@ -757,6 +803,9 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
   nav button{gap:4px;font-size:14px;padding:15px 4px 11px}
   small{padding:1px 6px}
   #metrics{gap:6px;margin-bottom:14px}
+  #action-guide{margin:0 0 12px;font-size:12px}
+  #action-guide p{flex-basis:150px}
+  #show-blocked,#next-blocked{min-height:44px;padding-inline:9px}
   #metrics button{padding:10px;border-radius:11px;border-top-width:1px}
   #metrics button[aria-pressed=true]{padding-top:10px}
   #metrics span{font-size:12px}

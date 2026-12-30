@@ -49,3 +49,45 @@ test('execution checks use the snapshot clock and reject missing or invalid time
     assert.deepEqual(states(renderBoard({...clock,cards})), ['running','unverified'])
   }
 })
+
+test('native zero explains the evidence gap and offers an explicit way to see every blocker', () => {
+  const blocked = {status:'blocked',reviewRole:'复核岗',reviewSessionState:'idle'}
+  const expired = {...live,executionUntil:snapshot.checkedAt}
+  const page = (cards, mode='native') => renderBoard({...snapshot,mode,cards}).split('<main')[1].split('</main>')[0]
+  const html = page([blocked,expired])
+  assert.match(html,/暂无可核实的执行回执/)
+  assert.match(html,/登记跟进不计入执行中/)
+  assert.match(html,/<button [^>]*id="show-blocked"[^>]*>查看全部阻塞/)
+  assert.match(html,/执行中<\/span><strong>0<\/strong>/)
+  assert.doesNotMatch(page([live,blocked]),/暂无可核实的执行回执/)
+  assert.doesNotMatch(page([expired]),/查看全部阻塞/)
+  assert.doesNotMatch(page([blocked],'shadow'),/暂无可核实的执行回执|查看全部阻塞/)
+})
+
+test('blocked rows preview the actual next step and never suggest resuming paused work', () => {
+  const cards = [
+    {status:'blocked',next:'补齐 <证据>',reviewRole:'复核岗',reason:'缺证明'},
+    {status:'blocked',paused:true,next:'obsolete'},
+    {status:'blocked',needsOwner:true},
+    {status:'blocked'},
+    {status:'todo',next:'unrelated'}
+  ]
+  const html = renderBoard({...snapshot,cards})
+  const rows = html.split('<div id="rows">')[1].split('</div>')[0].split('</button>')
+  assert.match(rows[0],/下一步 · 补齐 &lt;证据&gt;/)
+  assert.match(rows[1],/等待明确恢复后再核对/)
+  assert.match(rows[2],/待本人确认/)
+  assert.match(rows[3],/核对阻塞原因和最近的回调记录/)
+  assert.doesNotMatch(rows[4],/下一步/)
+  assert.doesNotMatch(html,/obsolete|<证据>/)
+})
+
+test('multiple native blockers share one detail navigation control, separate from session actions', () => {
+  const cards = [{status:'blocked'},{status:'todo'},{status:'blocked',paused:true}]
+  const page = (cards,mode='native') => renderBoard({...snapshot,mode,cards}).split('<div id="detail">')[1].split('<article')[0]
+  const header = page(cards)
+  assert.match(header,/<button [^>]*id="next-blocked"[^>]*hidden[^>]*>下一张阻塞/)
+  assert.doesNotMatch(header,/data-session-ref/)
+  assert.doesNotMatch(page(cards.slice(0,2)),/下一张阻塞/)
+  assert.doesNotMatch(page(cards,'shadow'),/下一张阻塞/)
+})
