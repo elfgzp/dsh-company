@@ -568,7 +568,7 @@ test('a canceled callback from an old alarm cannot wake a re-created target', as
   app.receive(event('a'))
   app.receive(event('a', 2, { paused: true }))
   c.jump(125)
-  app.receive(event('a', 3))
+  app.receive(event('a', 3, { paused: false }))
   callbacks[0]()
   await app.settled()
   assert.deepEqual(reads, [])
@@ -667,12 +667,11 @@ test('a membership change rechecks only remaining subscribers and never publishe
   assert.deepEqual(published, [['new', ['b']]])
 })
 
-test('an empty list of checks never changes existing deadline delivery policy', async (t) => {
+test('omitting checks preserves the existing deadline delivery policy', async (t) => {
   const c = clock(),
     tried = []
   const app = openCompany(':memory:', company, {
     ...c,
-    checks: [],
     devices: () => [
       {
         id: 'desk',

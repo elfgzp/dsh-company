@@ -36,6 +36,10 @@ flowchart TD
 | `planRecovery`、`classifyMessage`、`renderOwnerQuestion` | 分别计算阻塞复核建议、消息类别和问题文本。由接入方调用，不会自行发信 |
 | `observeFlows`、`flowSummary()`、`inspectHopper` | 可选的流程摘要和远端会话观测 |
 
+同一来源的新版本遗漏 `paused` 时沿用人工暂停。明确传入 `paused: false` 才能恢复订阅。消费端按当前订阅和卡片版本复核资源，不能长期沿用初次导入的名单。
+
+普通展示使用 `flowSummary()` 读取缓存。收到变更或到期补查时，使用 `flowSummary({ fresh: true })` 重新读取当前来源。补查不会再发变更通知。读取失败、版本回退或同一版本的内容不一致时返回 `null`，保留原卡等待核对。
+
 ### 只读视图
 
 `read()` 返回 `{ at, mode, cards, devices, pools }`。对照模式使用 `mode: 'shadow'`，可带 `subscriptionCount` 展示拟跟进数。看板把 `in_progress` 中有会话且 `active === true` 的卡片计入执行中。适配器应在每次读取时按原卡、同一次执行和近期工具回执重新计算 `active`。只有确认需要本人介入时才设置 `needsOwner`。

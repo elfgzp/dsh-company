@@ -10,7 +10,10 @@ export function openCompany(path, definition, adapters = {}) {
   const now = adapters.now ?? Date.now
   const devices = adapters.devices ?? (() => [])
   const budget = adapters.budget
-  const observeDeadlines = !!adapters.checks?.length
+  // An empty rule set still opts into observation-only deadlines. Only
+  // callers omitting checks retain the legacy delivery path on a timer.
+  const checks = adapters.checks
+  const observeDeadlines = checks !== undefined
   let current = { complete: true, projects: [], subscriptions: [] }
   deriveProjects(company, [], current)
   const journal = openJournal(path)
@@ -72,7 +75,7 @@ export function openCompany(path, definition, adapters = {}) {
   let loop
   try {
     loop = openLoop(path, {
-      company, devices, budget, now, checks: adapters.checks, schedule: adapters.schedule,
+      company, devices, budget, now, checks, schedule: adapters.schedule,
       onError: adapters.onError, onChange: update
     })
   } catch (error) { journal.close(); throw error }

@@ -4,7 +4,7 @@ import { deriveProjects } from './packages/projects/index.js'
 import { classifyMessage, renderOwnerQuestion } from './packages/messages/index.js'
 import { planRecovery } from './packages/recovery/index.js'
 import { openLoop } from './packages/loop/index.js'
-import { observeFlows } from './packages/flowboard/index.js'
+import { createFlowFeed, observeFlows } from './packages/flowboard/index.js'
 import { inspectHopper } from './packages/hopper/index.js'
 import { openInbox } from './packages/events/index.js'
 import { boardRoute, createWorkspace } from './packages/host/index.js'
@@ -21,10 +21,9 @@ export const inject = ['connection', 'connection.authentication', 'webServer']
 
 export function apply(ctx) {
   const workspace = createWorkspace()
-  let summary = null
+  let binding
   const listeners = new Set()
-  const change = data => {
-    summary = data
+  const change = () => {
     for (const fn of [...listeners]) {
       try { Promise.resolve(fn()).catch(()=>{}) } catch {}
     }
@@ -38,17 +37,31 @@ export function apply(ctx) {
       return () => listeners.delete(fn)
     },
     openCompany, deriveProjects, classifyMessage, renderOwnerQuestion, planRecovery,
-    registerView: workspace.registerView, flowSummary: () => structuredClone(summary)
+    registerView: workspace.registerView, flowSummary: options => binding?.feed.snapshot(options) ?? null
   })
   ctx.inject?.(['flowboardSources'], child => {
     const source = child.flowboardSources
     if (!source?.subscribeState || !source.getStateSummary) return
-    const stop = observeFlows(source, change)
-    return () => { stop(); change(null) }
+    const prior = binding
+    const feed = prior?.source === source ? prior.feed : createFlowFeed(source, change)
+    const current = binding = { source, feed }
+    const detach = () => {
+      if (binding !== current) return
+      binding = undefined
+      try { feed.stop() } finally { change() }
+    }
+    try {
+      if (prior && prior.feed !== feed) prior.feed.stop()
+      feed.start()
+    } catch (error) { detach(); throw error }
+    return detach
   })
-  const render = data => renderBoard({ ...data, flowCount: summary?.flows.length,
-    flowWaiting: summary?.flows.filter(row => row.status === 'waiting_human').length,
-    flowMissing: summary?.flows.filter(row => row.missingReport).length })
+  const render = data => {
+    const summary = service.flowSummary()
+    return renderBoard({ ...data, flowCount: summary?.flows.length,
+      flowWaiting: summary?.flows.filter(row => row.status === 'waiting_human').length,
+      flowMissing: summary?.flows.filter(row => row.missingReport).length })
+  }
   ctx.effect(() => ctx.reflect.provide(provide, service), 'company: policies')
   ctx.effect(() => ctx.webServer.register(boardRoute(workspace, render, ctx.connection)),
     'company: owner board')

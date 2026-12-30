@@ -36,7 +36,7 @@ test('one durable stage per card survives reboot without replaying creation',asy
   assert.equal(core.registry().subscriptions.length,1)
   core.receive(event(4,'blocked',{paused:true}))
   assert.equal(core.registry().subscriptions.length,0)
-  core.receive(event(5,'blocked'))
+  core.receive(event(5,'blocked',{paused:false}))
   assert.equal(core.registry().subscriptions[0].epoch,3)
   core.receive(event(6,'done'))
   assert.equal(core.registry().subscriptions.length,0)

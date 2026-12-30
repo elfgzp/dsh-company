@@ -1,25 +1,68 @@
+import { isDeepStrictEqual } from 'node:util'
+
 const statuses = new Set(['running', 'waiting_human', 'done', 'abandoned'])
+
+function project({ revision, flows }, previous) {
+  if (!Number.isSafeInteger(revision) || revision < (previous?.revision ?? 0) || !Array.isArray(flows))
+    return null
+  const ids = new Set(), rows = []
+  for (const { id, status, errorCause, round, updatedAt } of flows) {
+    if (typeof id !== 'string' || !/^fb-[0-9a-f]{16}$/.test(id) || ids.has(id) || !statuses.has(status))
+      return null
+    ids.add(id)
+    rows.push({ id, status,
+      missingReport: status === 'waiting_human' && errorCause === 'report_missing',
+      round: Number.isSafeInteger(round) && round > 0 ? round : null,
+      updatedAt: Number.isSafeInteger(updatedAt) && updatedAt >= 0 ? updatedAt : null
+    })
+  }
+  if (revision === previous?.revision) return isDeepStrictEqual(rows, previous.flows) ? previous : null
+  return { revision, flows: rows }
+}
 
 // A revision is only a wake-up hint for this connection, never a card revision.
 // No source registration, model call or implicit mapping to a live session.
-export function observeFlows(source, onSummary) {
+export function createFlowFeed(source, onChange) {
   if (typeof source?.subscribeState !== 'function' || typeof source.getStateSummary !== 'function')
     throw new TypeError('unsupported flow source')
-  let last = -1
-  function read() {
-    const { revision, flows } = source.getStateSummary()
-    if (!Number.isSafeInteger(revision) || revision <= last || !Array.isArray(flows)) return
-    const summary = flows.filter(row => typeof row?.id === 'string' &&
-      /^fb-[0-9a-f]{16}$/.test(row.id) && statuses.has(row.status)).map(row => ({
-        id: row.id, status: row.status,
-        missingReport: row.status === 'waiting_human' && row.errorCause === 'report_missing',
-        round: Number.isSafeInteger(row.round) ? row.round : null,
-        updatedAt: Number.isSafeInteger(row.updatedAt) ? row.updatedAt : null
-      }))
-    onSummary({ revision, flows: summary })
-    last = revision
+  let current, previous, off, closed = false, reading = false
+  function read(notify) {
+    if (closed || reading) return
+    reading = true
+    let next = null
+    try { next = project(source.getStateSummary(), previous) } catch { /* keep the subscription for recovery */ }
+    finally { reading = false }
+    if (closed || current === next) return
+    // Keep the high water mark across a failed read, but never serve it as current.
+    if (next) previous = next
+    current = next
+    if (notify) onChange()
   }
-  const off = source.subscribeState(read)
-  try { read() } catch (error) { off(); throw error }
-  return off
+  function stop() {
+    if (closed) return
+    closed = true
+    current = previous = null
+    off?.()
+  }
+  return {
+    start() {
+      if (closed) return
+      if (!off) {
+        off = source.subscribeState(() => read(true))
+        if (closed) return off()
+      }
+      try { read(true) } catch (error) { stop(); throw error }
+    },
+    snapshot(options) {
+      if (options?.fresh === true) read(false)
+      return structuredClone(current ?? null)
+    },
+    stop
+  }
+}
+
+export function observeFlows(source, onSummary) {
+  const feed = createFlowFeed(source, () => onSummary(feed.snapshot()))
+  feed.start()
+  return feed.stop
 }

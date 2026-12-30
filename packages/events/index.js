@@ -23,6 +23,8 @@ const fields = [
 function pick(data, keys) {
   const clean = {}
   for (const key of keys) {
+    // A prototype default cannot express an explicit resume in a callback.
+    if (key === 'paused' && !Object.hasOwn(data, key)) continue
     const value = data[key]
     if (value === undefined) continue
     if (value !== null && !flag(value) && !Number.isFinite(value) && !text(value))
@@ -93,7 +95,7 @@ export function openInbox(path, company, rules) {
     if (!key(source) || !key(eventId) || !Number.isSafeInteger(version) || version <= 0)
       throw new TypeError('invalid event')
     const card = project(input)
-    const payload = JSON.stringify(card)
+    let payload = JSON.stringify(card)
     const digest = createHash('sha256').update(JSON.stringify([version, payload])).digest('hex')
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -110,6 +112,12 @@ export function openInbox(path, company, rules) {
         const previous = old && JSON.parse(old.card)
         if (previous && terminal(previous.status) && previous.status !== card.status)
           throw new Error('terminal card cannot change state')
+        // Deduplicate the source revision above, but persist the effective pause
+        // with the stage change. Only an explicit false resumes a paused card.
+        if (previous?.paused === true && card.paused === undefined) {
+          card.paused = true
+          payload = JSON.stringify(card)
+        }
         const history = old ? JSON.parse(old.history) : []
         history.unshift({ type: card.status, at: now, decision: assessCard(card, now).reason })
         // Keep the display short without forgetting event IDs or version digests.
