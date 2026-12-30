@@ -198,6 +198,25 @@ test('simultaneous deferrals preserve cross-project priority and the earliest de
  assert.deepEqual(f.desk.candidates(),[a,c])
 })
 
+test('an approval burst schedules one passive recheck and cannot redirect a changed manual binding',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']})
+ const f=fixture(t)
+ await f.desk.refresh()
+ const reads=f.reads.length
+ f.desk.interaction('personal')
+ t.mock.timers.tick(150)
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(f.reads.length,reads)
+ for(let n=0;n<5;n++)f.desk.interaction('s-work')
+ f.bindings=[{...slot,sessionId:'another'}]
+ t.mock.timers.tick(150)
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(f.reads.length,reads+1)
+ assert.equal(f.reads.at(-1).allowCreate,false)
+ assert.deepEqual(f.desk.candidates(),[])
+ assert.equal(f.desk.snapshot()[0].state,'conflict')
+})
+
 test('a click rechecks the registered idle position without allowing provisioning or exposing a stale route',async t=>{
  const f=fixture(t)
  await f.desk.refresh()

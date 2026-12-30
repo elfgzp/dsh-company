@@ -43,7 +43,9 @@ window.__ModuleLoader__.load({
       if (sessions?.phase !== 'ready' || workspaces?.phase !== 'ready' ||
           !Object.hasOwn(sessions.byId, sessionId) || workspaces.archivedSessionIds.includes(sessionId)) return false
       const rows = workspaces.items.filter(w => w.sessionIds.includes(sessionId))
-      if (rows.length !== 1 || rows[0].workspaceId !== workspaceId) return false
+      if (rows.length !== 1 || rows[0].workspaceId !== workspaceId ||
+          workspaces.items.filter(w => w.workspaceId === workspaceId).length !== 1 ||
+          rows[0].sessionIds.filter(id => id === sessionId).length !== 1) return false
       host.uiWorkspace.openSession(sessionId)
       return true
     }

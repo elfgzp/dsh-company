@@ -73,6 +73,7 @@ function stageBadge(card, state) {
 }
 
 const reviewStates = {
+  approval:'岗位会话待审批',
   idle:'空闲，待核许可', waiting:'按优先级轮候', busy:'忙碌，不追加消息', offline:'离线，保留原绑定',
   conflict:'登记冲突', unbound:'未登记', uncertain:'待核实'
 }
@@ -82,13 +83,14 @@ function reviewInfo(card, state) {
   if (!['pending','todo','blocked','review'].includes(state) ||
       typeof card.reviewRole !== 'string' || !card.reviewRole.trim()) return null
   const status = card.reviewSessionState
-  const pending = card.handoffPending === true && (state === 'todo' || state === 'blocked') &&
+  const approval = status === 'approval'
+  const pending = !approval && card.handoffPending === true && (state === 'todo' || state === 'blocked') &&
     !card.active && !card.needsOwner && !card.paused && !card.busy
   const label = pending && status === 'idle' ? '空闲，待签收' :
     typeof status === 'string' && Object.hasOwn(reviewStates,status) ? reviewStates[status] : '待核实'
   const canOpen = card.sessionLink == null && card.sessionId == null &&
-    !card.active && !card.busy && !card.paused && (status === 'idle' || status === 'waiting')
-  return {role:text(card.reviewRole.trim()), label, pending, link:canOpen ? card.reviewLink : null}
+    !card.active && !card.busy && !card.paused && !card.needsOwner && (approval || status === 'idle' || status === 'waiting')
+  return {role:text(card.reviewRole.trim()), label, pending, approval, link:canOpen ? card.reviewLink : null}
 }
 
 function machine(link) {
@@ -97,16 +99,20 @@ function machine(link) {
   return `<span class="machine">${icon('device')}${text(link.label)}</span>`
 }
 
+function sessionButton(link, label) {
+  return `<button type="button" class="open-session" data-session-ref="${link.ref}">${label}${icon('next')}</button>`
+}
+
+const approvalHelp = '请在岗位原会话核对请求，同岗任务无需逐张审批。'
 function sessionAction(card, state, review) {
   const link = card.sessionLink ?? review?.link
   const device = machine(link)
   if (!device) return ''
-  const label = review?.link ? '查看岗位会话' : state === 'running' ? '打开当前会话' : '查看原会话'
+  const approval = review?.approval && review.link
+  const label = approval ? '查看岗位审批' : review?.link ? '查看岗位会话' : state === 'running' ? '打开当前会话' : '查看原会话'
   return `<div class="session">
-    <div class="line">${device}
-      <button type="button" class="open-session" data-session-ref="${link.ref}">${label}${icon('next')}</button>
-    </div>
-    <p class="muted" role="status" data-jump-status>仅定位已有会话，不会派发任务</p>
+    <div class="line">${device}${sessionButton(link,label)}</div>
+    <p class="muted" role="status" data-jump-status>${approval ? approvalHelp : '仅定位已有会话，不会派发任务'}</p>
   </div>`
 }
 
@@ -127,24 +133,34 @@ function positionIndex(items, snapshot) {
     group.rows.push(item)
   }
   if (!groups.size) return ''
+  let approvals = 0
   const list = Array.from(groups.values(),({id,name,role,rows}) => {
     const running = rows.find(item => item.state === 'running')
     const heads = rows.filter(r => r.card.reviewSessionState === 'idle')
     const other = rows.filter(r => r.review && r.card.reviewSessionState !== 'waiting')
     const conflict = heads.length > 1 || new Set(other.map(r => r.review.label)).size > 1 ||
       (other.length > 0 && !heads.length && other.length !== rows.length)
-    const focus = running ?? (conflict ? null : heads[0]) ?? rows[0]
+    const pending = !running && !conflict && rows.every(r => r.review?.approval)
+    if (pending) approvals++
+    const target = pending ? rows.find(r => machine(r.review.link)) : null
+    const focus = running ?? target ?? (conflict ? null : heads[0]) ?? rows[0]
     const label = running ? '本岗执行中' : conflict ? '状态待核实' : focus.review.label
-    return `<button type="button" data-position="${id}" data-focus="${focus.index}" aria-pressed="false">
+    const filter = `<button type="button" data-position="${id}" data-focus="${focus.index}" aria-pressed="false">
       <span class="line"><b>${role}</b><span>${rows.length} 张</span></span>
       <span class="position-project">${name}</span><span class="position-state">${label}</span>
     </button>`
+    if (!target) return filter
+    return `<div class="session position-approval">${filter}
+      ${sessionButton(target.review.link,'查看岗位审批')}
+      <span class="muted" role="status" data-jump-status></span>
+    </div>`
   })
   const help = snapshot.executionConnected !== true ? '业务派工未开启，岗位只做复核。' :
     items.some(i=>i.state==='running') ? '执行状态以当前卡片的工具回执为准。' : '还没有已核实的业务执行。'
-  return `<details id="positions" class="panel">
-    <summary>岗位会话 · ${groups.size}<span>${help}</span></summary>
+  return `<details id="positions" class="panel"${approvals ? ' open' : ''}>
+    <summary>岗位会话 · ${groups.size}${approvals ? ' · '+approvals+' 个岗位待审批' : ''}<span>${help}</span></summary>
     <p>选择岗位筛选未结任务，在详情中查看已有会话。忙碌时不追加消息。</p>
+    ${approvals ? '<p>'+approvalHelp+'</p>' : ''}
     <div class="position-list">${list.join('')}</div>
   </details>`
 }
@@ -534,7 +550,7 @@ function restoreSelection(ref, saved) {
 function finishJump(message) {
   if (!jumping) return
   clearTimeout(jumping.timeout)
-  jumping.status.textContent = message || '仅定位已有会话，不会派发任务'
+  jumping.status.textContent = message || jumping.hint
   jumping.status.classList.toggle('warning', !!message)
   jumping.button.firstChild.nodeValue = jumping.label
   jumping.button.removeAttribute('aria-busy')
@@ -569,6 +585,7 @@ for (const button of document.querySelectorAll('.open-session')) {
     if (!event.isTrusted) return
     if (jumping) { if (button === jumping.button) cancelJump(); return }
     const status = button.closest('.session').querySelector('[data-jump-status]')
+    const hint = status.dataset.hint ??= status.textContent
     if (parent === window) {
       status.textContent = '请从 DSH 的一人公司看板打开会话'
       return
@@ -579,7 +596,7 @@ for (const button of document.querySelectorAll('.open-session')) {
     button.setAttribute('aria-busy','true')
     status.classList.remove('warning')
     status.textContent = '正在核对设备、工作区和会话…'
-    jumping = {button,ref,status,label,timeout:setTimeout(() => {
+    jumping = {button,ref,status,label,hint,timeout:setTimeout(() => {
       cancelJump()
       status.textContent = '连接超时，请检查设备后重试'
       status.classList.add('warning')
@@ -735,11 +752,13 @@ main{padding:22px 0 40px}
 #positions summary span,#positions p,.position-project{color:var(--muted);font-size:13px;font-weight:400}
 #positions summary span{margin-left:14px}
 .position-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;padding:12px 0 16px}
-.position-list button{display:grid;min-width:0;gap:4px;border-radius:10px;padding:12px;background:var(--wash);border:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
-.position-list button[aria-pressed=true],.position-list button:hover{background:var(--tint);border-color:var(--mint)}
+.position-list button[data-position]{display:grid;min-width:0;gap:4px;border-radius:10px;padding:12px;background:var(--wash);border:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+.position-list button[aria-pressed=true],.position-list button[data-position]:hover{background:var(--tint);border-color:var(--mint)}
+.position-list .position-approval{display:grid;align-content:start;gap:5px;min-width:0;margin:0;padding:0;border:0}
+.position-approval [data-jump-status]:empty{display:none}
 .position-list .line span{color:var(--muted);font-size:13px;flex-shrink:0}
 .position-state{font-size:13px;color:var(--mint);font-weight:600}
-@media(max-width:620px){#positions{padding:0 12px}#positions summary span{display:block;margin:4px 0 0}.position-list{grid-template-columns:repeat(2,minmax(0,1fr))}.position-list button{padding:9px}.position-list button:only-child{grid-column:1/-1}}
+@media(max-width:620px){#positions{padding:0 12px}#positions summary span{display:block;margin:4px 0 0}.position-list{grid-template-columns:repeat(2,minmax(0,1fr))}.position-list button[data-position]{padding:9px}.position-list>:only-child{grid-column:1/-1}}
 #metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
 .panel,#metrics button{background:var(--paper);border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #0c344004}
 #metrics button{text-align:left;padding:16px 19px;border-top:3px solid transparent;background-clip:padding-box}

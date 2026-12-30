@@ -402,6 +402,74 @@ function dormant(f){
  }
  return {id,agent,header,events,sample,cold,info}
 }
+test('one pending role approval is a revocable route, never a work offer or a reason to revive the session',async t=>{
+ const f=await previous(t)
+ const [id,agent]=f.agents.entries().next().value
+ const {project,role,workspaceId}=f.bindings[0]
+ const demand=f.host.companyResources.demand()
+ demand.rows.push({...demand.rows[0],id:'other'})
+ f.host.companyResources.demand=()=>demand
+ const sample={active:true,running:true,cursor:41,pendingInput:['approval'],queue:[],reason:'private'}
+ const ordinary=f.host.sessionController.state
+ f.host.sessionController.state=async v=>v.sessionId===id?{...sample}:ordinary(v)
+ agent.status='running'
+ f.start()
+ await f.service.refresh()
+ assert.deepEqual(f.service.snapshot()[0],{project,role,count:2,state:'approval',head:null})
+ const pick={release:f.device.release,project,role,deviceId:'local',workspaceId,sessionId:id,cursor:41}
+ assert.deepEqual(f.service.approvals(),[pick])
+ assert.deepEqual(f.service.candidates().map(item=>item.id),['work-1'])
+ assert.equal(await f.service.offer(demand.rows[0]),null)
+ assert.equal(await f.service.verify(pick),false)
+ assert.equal(await f.service.verifyApproval(pick),true)
+ for(const changed of [{cursor:40},{sessionId:'other'},{id:'work-0'},{role:'other'},{release:f.old.release}])
+  assert.equal(await f.service.verifyApproval({...pick,...changed}),false)
+ sample.cursor++
+ assert.equal(await f.service.verifyApproval(pick),false)
+ sample.cursor--
+ sample.pendingInput=['question']
+ assert.equal(await f.service.verifyApproval(pick),false)
+ sample.pendingInput=['approval']
+ const v=dormant(f)
+ assert.equal(await f.service.verifyApproval(pick),false)
+ assert.equal(v.info.count,0)
+ assert.deepEqual(f.device.carry,f.pins())
+})
+
+test('approval notifications trigger a new controller read, never an answer, and only the end of work restores the offer',async t=>{
+ const f=await previous(t)
+ const [id,agent]=f.agents.entries().next().value
+ let event
+ f.host.on=(topic,listener)=>{if(topic==='session/event')event=listener;return ()=>{}}
+ agent.status='running'
+ const sample={active:true,running:true,cursor:10,pendingInput:[],queue:[]}
+ const ordinary=f.host.sessionController.state
+ f.host.sessionController.state=async v=>v.sessionId===id?{...sample}:ordinary(v)
+ f.start()
+ await f.service.refresh()
+ const state=()=>f.service.snapshot()[0].state
+ const until=async expected=>{
+  for(let n=0;n<100&&state()!==expected;n++)await sleep(5)
+  assert.equal(state(),expected)
+ }
+ assert.equal(state(),'busy')
+ // The audit event precedes publication of the live remote request.
+ for(let n=0;n<5;n++)event(agent.session,{type:'approval/asked'})
+ await sleep(30)
+ sample.cursor++;sample.pendingInput=['approval']
+ await until('approval')
+ assert.deepEqual(f.service.approvals().map(a=>a.cursor),[11])
+ event(agent.session,{type:'approval/decided'})
+ sample.cursor++;sample.pendingInput=[]
+ await until('busy')
+ assert.deepEqual(f.service.approvals(),[])
+ assert.equal(f.service.candidates().length,1)
+ agent.status='idle';sample.running=false
+ event(agent.session,{type:'turn/end'})
+ await until('idle')
+ assert.equal(f.service.candidates().length,2)
+})
+
 test('a persisted untouched read-only role reopens by pinned id exactly once, then checks both live queues',async t=>{
  const f=await previous(t)
  const v=dormant(f)
@@ -480,4 +548,36 @@ test('subsequent restart accepts only the exact empty end-seed marker after a pr
    assert.equal(v.info.count,Number(allowed))
    f.stop()
  }
+})
+
+test('a missed approval event only resamples open requests until the gateway clears',async t=>{
+ const f=await previous(t)
+ const [id,agent]=f.agents.entries().next().value
+ const sample={active:true,running:true,cursor:4,pendingInput:['approval'],queue:[]}
+ const ordinary=f.host.sessionController.state
+ let reads=0
+ f.host.sessionController.state=async v=>{
+   if(v.sessionId!==id)return ordinary(v)
+   reads++
+   return structuredClone(sample)
+ }
+ agent.status='running'
+ f.start()
+ await f.service.refresh()
+ assert.equal(f.service.approvals().length,1)
+ for(let i=0;i<3;i++)await f.service.refresh()
+ // Drain filesystem notifications from the initial roster installation.
+ await sleep(175)
+ const before=reads,others=f.calls.states
+ for(let i=0;i<60&&reads===before;i++)await sleep(50)
+ assert.equal(reads,before+1)
+ assert.equal(f.calls.states,others)
+ assert.equal(f.service.approvals().length,1)
+ sample.pendingInput=[]
+ sample.running=false
+ agent.status='idle'
+ for(let i=0;i<60&&f.service.approvals().length;i++)await sleep(50)
+ assert.equal(f.service.approvals().length,0)
+ assert.equal(f.service.candidates().length,2)
+ assert.equal(f.calls.writes,0)
 })

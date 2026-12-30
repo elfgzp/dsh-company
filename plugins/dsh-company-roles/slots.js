@@ -109,15 +109,21 @@ async function inspect(ctx, spec, id, current, preparing = false) {
     if (agent.status !== 'idle') return 'uncertain'
   }
   const initial = local()
-  if (initial) return initial
+  // A tool awaiting a human decision still has a running agent. Only the
+  // controller can distinguish that wait from ordinary work or a question.
+  if (initial && (preparing || initial !== 'busy')) return initial
   const state = await bounded(signal => ctx.sessionController.state({ sessionId: id }, signal), 2000)
   const changed = local()
-  if (changed) return changed
+  if (changed && changed !== 'busy') return changed
   if (state?.sessionId !== undefined && state.sessionId !== id) return 'conflict'
   if (state?.active === false) return 'offline'
   if (state?.active !== true || !Number.isSafeInteger(state.cursor) || state.cursor < 0 ||
       !Array.isArray(state.queue) || !Array.isArray(state.pendingInput)) return 'uncertain'
-  if (state.running === true || state.queue.length || state.pendingInput.length) return 'busy'
+  if (!preparing && typeof state.running === 'boolean' && state.pendingInput.includes('approval')) {
+    if (session.seq !== undefined && session.seq - 1 !== state.cursor) return 'uncertain'
+    return { state: 'approval', cursor: state.cursor }
+  }
+  if (initial === 'busy' || changed === 'busy' || state.running === true || state.queue.length || state.pendingInput.length) return 'busy'
   if (state.running !== false) return 'uncertain'
   return 'idle'
 }
@@ -189,7 +195,8 @@ export function openSlots(ctx, { dir, deviceId }) {
         id = row.session
         if (sessionId && sessionId !== id) return result('conflict')
         if (row.ready !== 1) return result('uncertain')
-        return result(await inspect(ctx, spec, id, current))
+        const sample = await inspect(ctx, spec, id, current)
+        return sample.state === 'approval' ? { ...result('approval'), cursor: sample.cursor } : result(sample)
       } catch { return result('uncertain') }
     }
     function close() {

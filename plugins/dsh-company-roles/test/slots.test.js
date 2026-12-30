@@ -144,6 +144,33 @@ test('live agent and controller must both be quiet, permission and workspace mus
   }
 })
 
+test('only a live approval input can distinguish a waiting role from a running or queued agent', async t => {
+  const f = fixture(t), store = f.open(), a = f.seed('bound')
+  await store.resolve({ ...role, sessionId: a.id })
+  a.status = 'running'
+  a.inbox.nextTurn.push({id:'private-message'})
+  a.state = { ...a.state, running: true, cursor: 45, pendingInput: ['question', 'approval'], reason: 'private' }
+  const expected = { state: 'approval', sessionId: a.id, created: false, cursor: 45 }
+  assert.deepEqual(await store.resolve(role), expected)
+  a.session.seq = 46 // DSH next event, cursor is the latest committed event.
+  assert.deepEqual(await store.resolve(role), expected)
+  a.session.seq++
+  assert.equal((await store.resolve(role)).state, 'uncertain')
+  a.session.seq--
+  for (const change of [{ pendingInput:['question'] }, { pendingInput:[] }, { pendingInput:['other'] },
+    { sessionId:'another' }, { active:false }, { cursor:-1 }, { running:null }, { queue:null }]) {
+    const before = a.state
+    a.state = { ...before, ...change }
+    const next = await store.resolve(role)
+    assert.ok(!['idle', 'approval'].includes(next.state))
+    assert.ok(!('cursor' in next))
+    a.state = before
+  }
+  f.duringState = () => { a.session = { ...a.session } }
+  assert.equal((await store.resolve(role)).state, 'uncertain')
+  assert.deepEqual(f.calls, { create: [], rename: [], set: [], unexpected: 0 })
+})
+
 test('creation or setup uncertainty survives restart, late results after close do not take ownership', async t => {
   for (const failure of ['create', 'rename', 'close', 'different']) {
     const f = fixture(t), store = f.open()

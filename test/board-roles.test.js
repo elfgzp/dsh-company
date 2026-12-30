@@ -79,6 +79,33 @@ test('follow-up display escapes labels and never emits routing metadata or unsup
 const positions = (cards,extra={})=>renderBoard({cards,mode:'native',at:100,...extra})
  .match(/<details id="positions"[\s\S]*?<\/details>/)?.[0]??''
 
+test('one approval shared by a role has one group shortcut, with navigation only on eligible details',()=>{
+ const link={...reviewLink,sessionId:'private-id',reason:'private-reason',cursor:'private-cursor'}
+ const held={...card,reviewSessionState:'approval',reviewLink:link,handoffPending:true}
+ const other={...held,reviewLink:{...link,ref:'d'.repeat(32)}}
+ const group=positions([held,other])
+ assert.match(group,/2 张/)
+ assert.match(group,/岗位会话待审批/)
+ assert.match(group,/无需逐张审批/)
+ assert.equal(group.match(/查看岗位审批/g)?.length,1)
+ assert.equal(group.match(/data-session-ref=/g)?.length,1)
+ assert.match(group,/<\/button>\s*<button[^>]+class="open-session"/)
+ const {detail,html,row}=render(held)
+ assert.match(detail,/查看岗位审批/)
+ assert.match(detail,/原会话/)
+ assert.match(detail,/无需逐张审批/)
+ assert.match(detail,/data-session-ref="b{32}"/)
+ assert.doesNotMatch(row,/待签收|待审批|data-inbox="yes"/)
+ assert.doesNotMatch(html+group,/private-|data-state="running"|批准一次|打开当前会话/)
+ assert.doesNotMatch(positions([held,{...card,reviewSessionState:'busy'}]),/查看岗位审批|data-session-ref/)
+ assert.match(positions([{...held,reviewLink:null},other]),/data-session-ref="d{32}"/)
+ for(const change of [{active:true},{paused:true},{needsOwner:true},{busy:true},{sessionId:'existing'},
+   {status:'done'},{reviewLink:{ref:'invalid',label:'bad'}},{sessionLink}]){
+   const item={...held,...change}
+   assert.doesNotMatch(render(item).detail+positions([item]),/查看岗位审批|data-session-ref="b{32}"/)
+ }
+})
+
 test('one position per project and duty, not per card, with a verified head preferred',()=>{
  const busy={...card,project:'Second',reviewSessionState:'busy'}
  const queued={...card,reviewSessionState:'waiting'}

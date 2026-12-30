@@ -46,6 +46,8 @@ flowchart TD
 
 页面刷新只调用读取函数。不要把调度实例的 `refresh()` 放入读取函数，启用移交后它会重算候选并可能触发执行。只读快照中的展示名称、短编号和历史读数不能用作授权、路由或报价。
 
+岗位审批只影响跟进会话。宿主把同一岗位的 `reviewSessionState` 设为 `approval`，按卡提供 `reviewLink: {ref, label}`，不批量修改 `needsOwner`、`active` 或卡片状态。引用须区分普通复核与审批，并绑定原岗位和游标。请求内容、工具参数、会话编号和游标留在宿主。机主点击后，解析方须用 [岗位验真接口](../plugins/dsh-company-roles/README.md#在原会话处理审批) 复核。只有机主前端能收到用于定位的设备、工作区和原会话编号。未通过、撤销、过期或绑定不唯一时撤下入口。
+
 ### 回调和阶段订阅
 
 1. 调用 `openCompany` 时提供 `{ id, version, projects, paused? }`。模板版本为正整数，项目为唯一编号数组。接入方先核实来源、版本和原卡身份，再调用 `receive({ source, eventId, version, card })`。这是进程内调用，插件没有对外开放写入路由。

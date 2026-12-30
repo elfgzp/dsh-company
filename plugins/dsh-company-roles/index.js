@@ -279,7 +279,7 @@ function carriedDesk(resources,slots,bindings,release,ctx,dir){
     },
     slots:{
       carried:true,
-      async resolve({project,role,workspaceId,sessionId}){
+      async resolve({project,role,workspaceId,sessionId},options){
         const lookup=()=>bindings().find(r=>r.project===project&&r.role===role&&r.workspaceId===workspaceId)
         const before=lookup()
         requirePrivate(before&&(!sessionId||sessionId===before.sessionId))
@@ -290,7 +290,7 @@ function carriedDesk(resources,slots,bindings,release,ctx,dir){
           return result
         }
         const result=await inspect()
-        if(result.state!=='offline'||ctx.agents.get(before.sessionId))return result
+        if(options?.passive||result.state!=='offline'||ctx.agents.get(before.sessionId))return result
         try{await reopen(ctx,dir,before,valid,attempted)}catch{return result}
         return inspect()
       }
@@ -313,6 +313,35 @@ export function apply(ctx){
       return info
     }
     const listeners=new Set()
+    // A gateway cancellation can have no corresponding turn event. Only
+    // sample existing pending positions while the gateway is waiting.
+    let pendingTimer,sampling=false
+    function followApprovals(){
+      if(closed||!desk?.approvals().length){
+        clearTimeout(pendingTimer)
+        pendingTimer=undefined
+        return
+      }
+      if(sampling||pendingTimer)return
+      pendingTimer=setTimeout(async()=>{
+        pendingTimer=undefined
+        sampling=true
+        try{
+          const picks=desk.approvals()
+          for(const pick of picks){
+            if(closed)return
+            if(!await desk.verifyApproval(pick)){
+              desk.interaction(pick.sessionId)
+              break
+            }
+          }
+        }finally{
+          sampling=false
+          followApprovals()
+        }
+      },2000)
+      pendingTimer.unref?.()
+    }
     function ready(){
       if(closed)return
       if(desk)return desk
@@ -332,6 +361,7 @@ export function apply(ctx){
         const ports=pins?carriedDesk(resources,slots,bindings,release,ctx,dir):{resources,slots}
         desk=openDesk({...ports,deviceId,bindings})
         desk.onUpdate(()=>{
+          followApprovals()
           for(const fn of listeners)try{Promise.resolve(fn()).catch(()=>{})}catch{}
         })
         return desk
@@ -342,6 +372,8 @@ export function apply(ctx){
       snapshot(){return desk?.snapshot()??[]},
       // The desk always checks the current bindings before returning candidates.
       candidates:()=>desk?.candidates()??[],
+      approvals:()=>desk?.approvals()??[],
+      verifyApproval:async input=>await desk?.verifyApproval(input)??false,
       registered:input=>carrying&&desk?.registered(input)===true,
       verify:async input=>await desk?.verify(input)??false,
       defer:(offer,retryAt,rotate)=>desk?.defer(offer,retryAt,rotate)??false,
@@ -359,8 +391,9 @@ export function apply(ctx){
         .then(()=>ready()?.changed()).catch(()=>{}).finally(()=>{creating=null})
     }
     const first=resources.onUpdate(()=>{if(!desk)wake()})
-    const event=ctx.on('session/event',(_,e)=>{
+    const event=ctx.on('session/event',(session,e)=>{
       if(e.type==='turn/start'||e.type==='turn/end')wake()
+      if(e.type==='approval/asked'||e.type==='approval/decided')desk?.interaction(session?.id)
     },{global:true})
     const off=ctx.reflect.provide('companyRoles',service)
     const detach=resources.attachRoleDesk?.(service)
@@ -381,6 +414,7 @@ export function apply(ctx){
       closed=true
       clearTimeout(timer)
       observer?.close()
+      clearTimeout(pendingTimer)
       listeners.clear()
       for(const stop of [off,detach,event,first,()=>desk?.close(),()=>slots?.close()])try{stop?.()}catch{}
     }

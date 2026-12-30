@@ -41,8 +41,9 @@ function group(source,bindings){
 }
 export function openDesk({resources,slots,deviceId,bindings}){
   if(!text(deviceId))throw Error('Invalid device')
-  let pending,closed=false,invalid=false,last='',report=[],ready=[]
-  let timer,rescan=false,published
+  let pending,closed=false,invalid=false,last='',report=[],ready=[],approvals=[]
+  let timer,interactionTimer,rescan=false,published
+  let observed=new Set()
   const waiting=new Map(),reviewed=new Set()
   const listeners=new Set()
   const read=()=>group(resources,bindings())
@@ -81,9 +82,9 @@ export function openDesk({resources,slots,deviceId,bindings}){
       return true
     }catch{return false}
   }
-  async function scan(){
-    const list=read(),revision=JSON.stringify(list),next=[],offers=[]
-    const at=Date.now(),live=new Set(),finished=[]
+  async function scan(readOnly){
+    const list=read(),revision=JSON.stringify(list),next=[],offers=[],prompts=[]
+    const at=Date.now(),live=new Set(),finished=[],sessions=new Set()
     const ordered=list.map(g=>{
       for(const item of g.items)live.add(stage(item))
       // Let the rest of this position get a turn when a short delay
@@ -98,7 +99,14 @@ export function openDesk({resources,slots,deviceId,bindings}){
     const passive=({spec})=>!spec||spec.allowCreate===false&&(!spec.sessionId||slots.carried===true)
     async function probe({spec,state}){
       if(!spec)return {state}
-      try{return await slots.resolve(spec)}catch{return {state:'uncertain'}}
+      try{
+        if(!readOnly)return await slots.resolve(spec)
+        // An explicit sessionId would register a missing slot. Inspect by
+        // position only and compare any manual binding to the existing slot.
+        const {sessionId,...position}=spec
+        const sample=await slots.resolve({...position,allowCreate:false},{passive:true})
+        return sessionId!==undefined&&sample.sessionId!==sessionId?{state:'conflict'}:sample
+      }catch{return {state:'uncertain'}}
     }
     for(let i=0;i<ordered.length;){
       if(closed||invalid||rescan)return false
@@ -107,7 +115,16 @@ export function openDesk({resources,slots,deviceId,bindings}){
       const results=await Promise.all(group.map(probe))
       for(const [index,{project,role,spec,items,first}] of group.entries()){
         const slot=results[index]
-        next.push({project,role,state:slot.state,count:items.length,head:first?.id??null})
+        if(text(slot.sessionId)&&['idle','busy','approval'].includes(slot.state))sessions.add(slot.sessionId)
+        const approval=slot.state==='approval'
+        next.push({project,role,state:slot.state,count:items.length,head:approval?null:first?.id??null})
+        // Approval belongs to the position. Never attach its identity to
+        // a card, or expose its route as an execution candidate.
+        if(approval&&slot.created===false&&text(slot.sessionId)&&text(spec?.workspaceId)&&
+           Number.isSafeInteger(slot.cursor)&&slot.cursor>=0){
+          prompts.push({release:items[0].release,project,role,deviceId,workspaceId:spec.workspaceId,
+            sessionId:slot.sessionId,cursor:slot.cursor})
+        }
         if(first&&slot.state==='idle'&&text(slot.sessionId)&&text(spec?.workspaceId)){
           const {release,id,status,version,handoffVersion}=first
           offers.push({release,id,version,...(handoffVersion?{handoffVersion}:{}),status,project,role,deviceId,workspaceId:spec.workspaceId,sessionId:slot.sessionId})
@@ -121,13 +138,15 @@ export function openDesk({resources,slots,deviceId,bindings}){
     for(const [k,until] of waiting)if(!live.has(k)||until<=at)waiting.delete(k)
     if(size!==waiting.size)arm()
     published=revision
-    publish(next,offers)
+    observed=sessions
+    publish(next,offers,prompts)
     return true
   }
-  function publish(next,offers){
+  function publish(next,offers,prompts=[]){
     report=next
     ready=offers
-    const state=JSON.stringify([report,ready])
+    approvals=prompts
+    const state=JSON.stringify([report,ready,approvals])
     if(state===last||closed)return
     last=state
     for(const fn of listeners)try{Promise.resolve(fn()).catch(()=>{})}catch{}
@@ -142,14 +161,28 @@ export function openDesk({resources,slots,deviceId,bindings}){
       for(let i=0;i<2&&!closed;i++){
         invalid=false
         rescan=false
-        try{if(await scan())return true}catch{break}
+        try{if(await scan(options?.passive===true))return true}catch{break}
       }
       publish([],[])
       return false
     }).finally(()=>{pending=null;if(rescan&&!closed)void refresh()})
     return pending
   }
-  function changed(){invalid=true;ready=[];void refresh()}
+  function changed(){invalid=true;ready=[];approvals=[];void refresh()}
+  function interaction(id){
+    // DSH publishes the live request after the audit event. Merge a burst
+    // into one delayed read without moving the deadline or waking a seat.
+    if(closed||!observed.has(id)||interactionTimer)return
+    interactionTimer=setTimeout(()=>{
+      interactionTimer=undefined
+      if(closed)return
+      invalid=true
+      ready=[]
+      approvals=[]
+      void refresh({passive:true})
+    },120)
+    interactionTimer.unref?.()
+  }
   function current(){
     try{return !closed&&!invalid&&published===JSON.stringify(read())}catch{return false}
   }
@@ -162,9 +195,19 @@ export function openDesk({resources,slots,deviceId,bindings}){
       return ref.state==='idle'&&ref.sessionId===pick.sessionId&&current()&&ready.some(item=>exact(pick,item))
     }catch{return false}
   }
+  async function verifyApproval(input){
+    try{
+      const pick=approvals.find(item=>exact(input,item))
+      if(!pick||!current())return false
+      const {project,role,workspaceId}=pick
+      const ref=await slots.resolve({project,role,workspaceId,allowCreate:false},{passive:true})
+      return ref.created===false&&ref.state==='approval'&&ref.sessionId===pick.sessionId&&
+        ref.cursor===pick.cursor&&current()&&approvals.some(item=>exact(pick,item))
+    }catch{return false}
+  }
   const off=resources.onUpdate(changed)
   return Object.freeze({
-    version:1,refresh,changed,defer,
+    version:1,refresh,changed,interaction,defer,
     // A signed proposal can only point at a unique seat carried by this
     // installation. Registration says nothing about idleness or authority.
     registered(input){
@@ -176,6 +219,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
       }catch{return false}
     },
     verify,candidates:()=>current()?structuredClone(ready):[],
+    verifyApproval,approvals:()=>current()?structuredClone(approvals):[],
     snapshot:()=>closed?[]:structuredClone(report),
     onUpdate(fn){listeners.add(fn);return ()=>listeners.delete(fn)},
     async offer(input,options){
@@ -198,6 +242,19 @@ export function openDesk({resources,slots,deviceId,bindings}){
         return closed?'offline':state
       }catch{return 'uncertain'}
     },
-    close(){if(!closed){closed=true;clearTimeout(timer);waiting.clear();reviewed.clear();ready=[];report=[];listeners.clear();off()}}
+    close(){
+      if(closed)return
+      closed=true
+      clearTimeout(timer)
+      clearTimeout(interactionTimer)
+      waiting.clear()
+      reviewed.clear()
+      observed.clear()
+      ready=[]
+      approvals=[]
+      report=[]
+      listeners.clear()
+      off()
+    }
   })
 }
