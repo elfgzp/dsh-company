@@ -26,9 +26,11 @@ export function reduceReceipt(state, event) {
   const next = { ...state, sequence: event.sequence }
   if (event.type === 'stopped' && event.writerStopped === true && event.reconciled === true) {
     // An independent stop can be command-scoped. A turn-scoped stop must
-    // match the observed turn, even after its activity expired.
+    // match the observed turn, even after its activity expired. A supplied
+    // tool position must identify the most recent verified result.
     if ((event.turn !== undefined || event.startSeq !== undefined || event.toolSeq !== undefined) &&
         (state.turn === undefined || event.turn !== state.turn || event.startSeq !== state.startSeq)) return state
+    if (event.toolSeq !== undefined && event.toolSeq !== state.toolSeq) return state
     return { ...next, phase: 'released', activeUntil: 0 }
   }
   if (event.type === 'accepted' && state.phase === 'pending') {

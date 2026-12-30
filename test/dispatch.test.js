@@ -52,3 +52,23 @@ test('ambiguous delivery survives retry and reports the original reservation for
   assert.equal(pending.poolId, 'b')
   assert.equal(pending.version, 7)
 })
+
+test('renaming a stopped operation cannot send its run again on a newer original', async t => {
+  const journal = openJournal(':memory:')
+  t.after(() => journal.close())
+  const sent = []
+  const request = input(journal, async command => {
+    sent.push(command)
+    return { ...command, sequence:1, type:'accepted' }
+  })
+  assert.equal((await dispatch.dispatchOnce(request)).status, 'accepted')
+  assert.equal(journal.receive({ ...sent[0], type:'stopped', sequence:2,
+    writerStopped:true, reconciled:true }).status, 'applied')
+  const card = { ...original, version:8 }
+  const next = { ...binding, version:card.version, operationId:'renamed', reservationId:'hold-b' }
+  assert.equal((await dispatch.dispatchOnce({ ...request, card, binding:next })).status, 'occupied')
+  assert.equal(sent.length, 1)
+  const renewed = { ...next, epoch:2, runId:'next-run' }
+  assert.equal((await dispatch.dispatchOnce({ ...request, card, binding:renewed })).status, 'accepted')
+  assert.equal(sent.length, 2)
+})
