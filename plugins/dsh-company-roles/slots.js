@@ -64,6 +64,54 @@ function storage(dir) {
   } catch (error) { db.close(); throw error }
 }
 
+// Optional local rotation hints only. Never persist a nomination, authority,
+// plaintext ticket, workspace address or session. Older hosts ignore this table.
+function rotation(db, guard, deviceId) {
+  const digest = s => createHash('sha256').update(s).digest('hex')
+  const owner = digest(deviceId)
+  function restore(live, now) {
+    try {
+      guard()
+      const row = db.prepare('SELECT saved,payload FROM role_rotation WHERE owner=? AND length(payload)<=1000000').get(owner)
+      if (!row || !Number.isSafeInteger(row.saved) || row.saved <= 0 || row.saved > now) return []
+      const entries = JSON.parse(row.payload)
+      check(Array.isArray(entries) && entries.length <= 10000)
+      const keys = new Map(Array.from(live, k => [digest(k), k]))
+      const out = [], seen = new Set()
+      for (const entry of entries) {
+        check(Array.isArray(entry) && entry.length === 3)
+        const [key, until, rotated] = entry
+        check(typeof key === 'string' && /^[0-9a-f]{64}$/.test(key) && !seen.has(key) &&
+          typeof rotated === 'boolean' && Number.isSafeInteger(until) &&
+          (until === 0 || (until > row.saved && until <= row.saved + 300000)))
+        seen.add(key)
+        if (keys.has(key) && (rotated || until > now)) out.push([keys.get(key), until, rotated])
+      }
+      return out
+    } catch { return [] }
+  }
+  function checkpoint(waiting, reviewed) {
+    try {
+      guard()
+      const now = Date.now()
+      const entries = []
+      for (const k of new Set([...waiting.keys(), ...reviewed])) {
+        const until = waiting.get(k) ?? 0
+        if (until > now || reviewed.has(k)) entries.push([digest(k), until > now ? until : 0, reviewed.has(k)])
+      }
+      // A single SQLite upsert is atomic. A competing writer must never
+      // stall a role check or change the binding transaction's timeout.
+      db.exec('PRAGMA busy_timeout=0')
+      try {
+        db.exec('CREATE TABLE IF NOT EXISTS role_rotation(owner TEXT PRIMARY KEY,saved INTEGER NOT NULL,payload TEXT NOT NULL) STRICT')
+        db.prepare('INSERT INTO role_rotation VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET saved=excluded.saved,payload=excluded.payload')
+          .run(owner, now, JSON.stringify(entries))
+      } finally { db.exec('PRAGMA busy_timeout=1000') }
+    } catch { /* The next host may need to review an item again. */ }
+  }
+  return { restore, checkpoint }
+}
+
 function placement(ctx, workspaceId, sessionId) {
   const registry = ctx.workspaceRegistry
   const spaces = registry.list()
@@ -196,6 +244,6 @@ export function openSlots(ctx, { dir, deviceId }) {
       if (!closed) db.close()
       closed = true
     }
-    return Object.freeze({ resolve, close })
+    return Object.freeze({ resolve, close, ...rotation(db, guard, deviceId) })
   } catch (error) { db.close(); throw error }
 }
