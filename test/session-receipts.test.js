@@ -259,3 +259,25 @@ test('without an initial callback the observer still requires the exact signed s
   assert.equal(h.events.length,2)
   assert.equal(h.streams[0].signal.aborted,true)
 })
+
+test('early tool callbacks require a contiguous bounded replay and a live matching cursor',async t=>{
+  const following=[
+    {type:'tool/call',time:994,seq:21,data:{turn:3,step:1,callId:'a'}},
+    {type:'tool/result',time:995,seq:22,data:{turn:3,step:1,message:{
+      role:'tool',source:{kind:'tool',callId:'a'},toolCallId:'a'}}}
+  ]
+  for(const invalid of [[following[1]], [...following,...Array(127).fill({})],{}]){
+    const h=host(t)
+    h.follow({},{startEvent:{...startEvent,following:invalid}})
+    assert.equal(h.streams.length,0)
+    assert.deepEqual(h.events,[])
+  }
+  const h=host(t)
+  h.follow({},{startEvent:{...startEvent,following}})
+  assert.deepEqual(h.events,[])
+  await h.sample({cursor:21})
+  assert.deepEqual(h.events,[])
+  await h.sample()
+  assert.equal(h.attempt.phase,'active')
+  assert.equal(h.attempt.toolSeq,22)
+})

@@ -118,7 +118,17 @@ export function observeSession(ctx, binding, onChange, { now = Date.now, startEv
       finish('unknown')
       return stop
     }
-    if (startEvent) event({ id: startEvent.sessionId }, startEvent.event)
+    // The receiver can see the start and first tool call before the
+    // durable acceptance callback. Feed that prefix through the same checks.
+    if (startEvent) {
+      const {following = []} = startEvent
+      if (!Array.isArray(following) || following.length > 128) {
+        finish('unknown')
+        return stop
+      }
+      event({ id: sessionId }, startEvent.event)
+      for (const entry of following) event({ id: sessionId }, entry)
+    }
     report()
     if (!abort.signal.aborted) void observe().catch(stop)
   } catch { finish('unknown') }
