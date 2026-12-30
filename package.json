@@ -1,0 +1,67 @@
+{
+  "name": "@elfgzp/dsh-company",
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "description": "Composable callback and resource policies for a single-operator DSH workspace",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/elfgzp/dsh-company.git"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./control": "./packages/control/index.js",
+    "./budget": "./packages/budget/index.js",
+    "./devices": "./packages/devices/index.js",
+    "./package.json": "./package.json",
+    "./workflow": "./packages/workflow/index.js",
+    "./runtime": "./packages/runtime/index.js",
+    "./board": "./packages/board/index.js",
+    "./planner": "./packages/planner/index.js",
+    "./host": "./packages/host/index.js",
+    "./client": "./client.js",
+    "./events": "./packages/events/index.js",
+    "./loop": "./packages/loop/index.js",
+    "./flowboard": "./packages/flowboard/index.js",
+    "./hopper": "./packages/hopper/index.js"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "packages/control/index.js",
+    "packages/budget/index.js",
+    "packages/devices/index.js",
+    "LICENSE",
+    "README.md",
+    "docs/*.md",
+    "examples/callback.mjs",
+    "packages/workflow/index.js",
+    "packages/runtime/index.js",
+    "packages/board/index.js",
+    "packages/planner/index.js",
+    "packages/host/index.js",
+    "client.js",
+    "packages/events/index.js",
+    "packages/loop/index.js",
+    "packages/flowboard/index.js",
+    "packages/hopper/index.js"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}

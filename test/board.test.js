@@ -1,0 +1,99 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { renderBoard } from '../packages/board/index.js'
+
+const at = Date.UTC(2031, 0, 2, 13, 40)
+const example = {
+  at, mode: 'shadow', cards: [{
+    id: 'plan-7', title: '准备试用版', project: '新项目', priority: 'P1', role: '设计', owner: '小组甲',
+    status: 'blocked', reason: '尚缺评审意见', next: '复核反馈', retryAt: at + 60_000,
+    parent: 'parent-3', template: 'template-2', needsOwner: true,
+    events: [{ type: 'request', at: at - 30_000, decision: '等待回复' }]
+  }]
+}
+
+test('renders a standalone read-only snapshot with four views and traceable card details', () => {
+  const html = renderBoard(example)
+  assert.match(html, /^<!doctype html>/i)
+  for (const value of ['工作台', '收件箱', '流程追踪', '资源', '影子模式', 'viewport',
+    'plan-7', '准备试用版', '新项目', '设计', '小组甲', 'P1', '尚缺评审意见', '复核反馈',
+    'parent-3', 'template-2', 'request', '等待回复', '回调记录',
+    new Date(at + 60_000).toISOString()]) assert.ok(html.includes(value),value)
+  assert.doesNotMatch(html, /<form\b|\s(?:src|href|onclick)=|\bfetch\s*\(|XMLHttpRequest|WebSocket|localStorage|sessionStorage|\burl\s*\(/i)
+})
+
+test('does not count missing sessions or inactive work as running or requested decisions', () => {
+  const cards = Object.freeze([
+    {status:'in_progress', active:true, sessionId:'run-4', needsOwner:true},
+    {status:'in_progress', active:false, sessionId:'run-5', needsOwner:'true'},
+    {status:'in_progress', active:true, sessionId:' '},
+    {status:'blocked', active:true, sessionId:'old-run'},
+    {status:'todo'},
+  ].map(Object.freeze))
+  const html = renderBoard({ cards })
+  assert.equal(html.match(/data-state="running"/g)?.length,1)
+  assert.equal(html.match(/data-state="unverified"/g)?.length,2)
+  assert.equal(html.match(/data-inbox="yes"/g)?.length,1)
+  assert.match(html,/执行待核实/)
+  assert.ok(html.includes('run-4'))
+})
+
+test('uses escaped text only, never raw payloads, data URLs or unlisted fields', () => {
+  const unsafe = '</script><svg onload="bad()"> & </option><img src=x>'
+  const html = renderBoard({
+    at: unsafe, mode: unsafe, private: 'must-omit', devices:[{id:unsafe}], pools:[{id:unsafe}],
+    cards: [{
+      id:unsafe,title:unsafe,role:unsafe,project:unsafe,status:unsafe,owner:unsafe,priority:unsafe,
+      sessionId:unsafe,reason:unsafe,next:unsafe,parent:unsafe,template:unsafe,notes:'must-omit',
+      events:[{type:unsafe,decision:unsafe,raw:'must-omit'}]
+    }]
+  })
+  assert.ok(html.includes('&lt;/script&gt;'))
+  assert.doesNotMatch(html, /<svg onload|<img\b|must-omit|innerHTML|insertAdjacentHTML|document\.write/i)
+  assert.equal(html.match(/<script\b/g)?.length,1)
+  assert.equal(html.match(/<\/script>/g)?.length,1)
+  assert.ok(!html.split('<script>')[1].split('</script>')[0].includes('bad()'))
+})
+
+test('distinguishes stale, unknown and zero observations without implying resource eligibility', () => {
+  const html = renderBoard({at,mode:'demo',devices:[
+    {id:'node-a',online:false,active:0,capacity:4},{id:'node-b',online:true}
+  ],pools:[
+    {id:'pool-a',remaining:0,reserved:0,validUntil:at},
+    {id:'pool-b',remaining:700,reserved:32,validUntil:at+100000,retryAt:at+50000},
+    {id:'pool-c'}
+  ]})
+  for (const label of ['演示','node-a','node-b','离线','在线','pool-a','pool-b','pool-c','已过期','退避中','未提供','700','32'])
+    assert.ok(html.includes(label),label)
+  assert.match(html,/>0</)
+  assert.doesNotMatch(html,/NaN|Infinity|undefined|Invalid Date/)
+})
+
+test('handles incomplete inputs and does not fabricate event or device details', () => {
+  for (const sample of [undefined,null,{}, {at:1e19, cards:[null,{status:'toString',events:[null]}], pools:{}, devices:[false]}]) {
+    const html = renderBoard(sample)
+    assert.ok(html.includes('暂无设备记录'))
+    assert.ok(html.includes('暂无额度记录'))
+    assert.doesNotMatch(html,/NaN|Infinity|undefined|Invalid Date|\[object Object\]/)
+  }
+})
+
+test('combines windows of a pool and compares expiry against the viewing time', () => {
+  const html = renderBoard({ at, checkedAt: at + 3000, pools: [
+    {id: 'same', label: 'Metered', window: 'Weekly', unit: '%', validUntil: at+10, remaining: 55},
+    {id: 'same', label: 'Metered', window: 'Daily', unit: '%', validUntil: at+10, remaining: 75}
+  ], devices: [{ id: 'sample', cpuPercent: 30, freeDiskMiB: 900 }] })
+  assert.equal(html.match(/Metered/g)?.length, 1)
+  for (const value of ['Weekly', 'Daily', '55 %', '75 %', '已过期', '900 MiB', '30 %'])
+    assert.ok(html.includes(value), value)
+})
+
+test('expired observations stay visibly separate from an available balance', () => {
+  const html = renderBoard({ at, checkedAt: at + 3000, pools: [
+    {id: 'p', sampledAt: at, remaining: null, lastRemaining: 4242, unit: 'credits', validUntil: at+1}
+  ] })
+  assert.ok(html.includes('历史读数'))
+  assert.ok(html.includes('4242 credits'))
+  assert.ok(html.includes('已过期'))
+  assert.ok(!html.includes('退避中'))
+})

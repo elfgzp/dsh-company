@@ -1,0 +1,426 @@
+// Only static markup and whitelisted display fields cross the rendering boundary.
+const states = {
+  pending: '待分配', todo: '待办', running: '执行中', unverified: '执行待核实',
+  blocked: '阻塞', review: '待验收', done: '已完成', canceled: '已取消', unknown: '状态未知'
+}
+const iconPaths = {
+  board: 'M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z',
+  inbox: 'M3 13l3-9h12l3 9v7H3zM3 13h5l2 3h4l2-3h5',
+  trace: 'M7 5h10a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h10 M14 16l3 3-3 3M4 5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 1 1-3 0',
+  resources: 'M3 6l9-4 9 4-9 4zM3 12l9 4 9-4M3 18l9 4 9-4',
+  all: 'M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1',
+  running: 'M2 12h5l3-9 4 18 3-9h5',
+  blocked: 'M8 3h8l5 5v8l-5 5H8l-5-5V8zM12 8v5M12 16h.01',
+  review: 'M8 5H5v16h14V5h-3M8 3h8v4H8zM8 14l3 3 5-6',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+  close: 'M6 6l12 12M6 18L18 6',
+  next: 'M9 5l7 7-7 7',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+  device: 'M3 4h18v12H3zM12 16v4M7 20h10'
+}
+
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="${iconPaths[name]}"/></svg>`
+}
+
+function list(value) {
+  return Array.isArray(value) ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)) : []
+}
+
+function has(value) {
+  return (typeof value === 'string' && value.trim().length > 0) || Number.isFinite(value)
+}
+
+function text(value, fallback = '未提供') {
+  if (!has(value)) return fallback
+  return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+    .replaceAll('"','&quot;').replaceAll("'",'&#39;')
+}
+
+function valid(at) {
+  return Number.isFinite(at) && Number.isFinite(new Date(at).getTime())
+}
+
+function stamp(at) {
+  if (!valid(at)) return '时间未知'
+  const iso = new Date(at).toISOString()
+  return `<time datetime="${iso}">${iso.slice(0, 19).replace('T', ' ')} UTC</time>`
+}
+
+function stateOf(card) {
+  if (card.status === 'in_progress') {
+    return card.active === true && has(card.sessionId) ? 'running' : 'unverified'
+  }
+  return ['pending','todo','blocked','review','done','canceled'].includes(card.status) ? card.status : 'unknown'
+}
+
+function badge(label, tone = '') {
+  return `<span class="badge ${tone}">${label}</span>`
+}
+
+function fields(rows) {
+  return `<dl>${rows.map(([k,v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`
+}
+
+function taskRow({card, state, index, project}) {
+  return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
+    data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" aria-pressed="false">
+    <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${badge(states[state],state)}</span>
+    <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${text(card.role,'岗位未知')}</span>
+      ${has(card.priority) ? `<b>${text(card.priority)}</b>` : ''}<code>${text(card.id,'')}</code></span>
+  </button>`
+}
+
+function eventRow({card,index,event}) {
+  return `<button type="button" class="row event" data-index="${index}" aria-pressed="false">
+    <span class="line"><b>${text(event.type,'类型未知')}</b>${stamp(event.at)}</span>
+    <span class="title">${text(card.title,'未提供标题')}</span>
+    <span class="decision">${text(event.decision,'未提供结论')}</span>
+  </button>`
+}
+
+function details({card,state,events,index,checkedAt}) {
+  const trace = events.map(event => `<li><div class="line"><b>${text(event.type,'类型未知')}</b>${stamp(event.at)}</div>
+    <div class="note">${text(event.decision,'未提供结论')}</div></li>`).join('')
+  const reason = state === 'blocked' ? '阻塞原因' : '当前原因'
+  return `<article data-index="${index}" hidden>
+    <div class="line">${badge(states[state],state)}<code>${text(card.id,'未提供卡号')}</code></div>
+    <h2>${text(card.title,'未提供标题')}</h2>
+    <div class="context">${text(card.project,'项目未知')} · ${text(card.role,'岗位未知')}${has(card.priority) ? ' · '+text(card.priority) : ''}</div>
+    <div class="summary ${state}">
+      ${state === 'unverified' ? '<strong>缺少活跃会话证据</strong>' : ''}
+      <h3>${reason}</h3><div class="note">${text(card.reason)}</div>
+      <h3>下一步</h3><div class="note">${text(card.next)}</div>
+      ${valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
+    </div>
+    ${fields([
+      ['负责人',text(card.owner)],['关联会话',text(card.sessionId)],
+      ['派生自',text(card.parent)],['流程模板',text(card.template)]
+    ])}
+    <h3 class="section">回调记录 <span>${events.length}</span></h3>
+    ${trace ? `<ol>${trace}</ol>` : '<p class="muted">暂无回调记录</p>'}
+  </article>`
+}
+
+function resourcePanels(snapshot) {
+  const devices = list(snapshot.devices)
+  const pools = new Map()
+  for (const p of list(snapshot.pools)) {
+    const key = has(p.id) ? p.id : Symbol()
+    if (!pools.has(key)) pools.set(key, [])
+    pools.get(key).push(p)
+  }
+  const amount = (value, unit) => Number.isFinite(value) ? text(value) + (has(unit) ? ' ' + text(unit) : '') : '未提供'
+  const deviceRows = devices.map(d => {
+    const status = d.online === true ? badge('在线','running') : d.online === false ? badge('离线') : badge('状态未知')
+    return `<article><div class="line"><b>${text(d.id,'未提供设备名')}</b>${status}</div>
+      ${fields([['当前并发',text(d.active)],['并发上限',text(d.capacity)],
+        ['处理器占用',amount(d.cpuPercent,'%')],['可用内存',amount(d.availableMemoryMiB,'MiB')],
+        ['可用磁盘',amount(d.freeDiskMiB,'MiB')]])}</article>`
+  })
+  function windowRow(p) {
+    const at = snapshot.checkedAt ?? snapshot.at
+    const known = valid(at)
+    const stale = known && valid(p.validUntil) && p.validUntil <= at
+    const wait = known && valid(p.retryAt) && p.retryAt > at
+    const tags = [stale && badge('已过期','blocked'), wait && badge('退避中','review')].filter(Boolean)
+    if (!tags.length) tags.push(known && valid(p.validUntil) ? badge('有效期内') : badge('时效未知'))
+    return `<div class="line"><b>${text(p.window,'额度窗口')}</b>${tags.join('')}</div>
+      ${fields([...(valid(p.sampledAt) ? [['采集时间',stamp(p.sampledAt)]] : []),
+        [stale ? '历史读数' : '记录剩余',amount(stale ? p.lastRemaining ?? p.remaining : p.remaining,p.unit)],['已预留',text(p.reserved)],['有效至',stamp(p.validUntil)],
+        ...(valid(p.retryAt) ? [['复查时间',stamp(p.retryAt)]] : [])])}`
+  }
+  const poolRows = Array.from(pools.values(), windows =>
+    `<article><h3>${text(windows[0].label ?? windows[0].id, '未提供额度池名称')}</h3>${windows.map(windowRow).join('')}</article>`)
+  return `<section id="resources" class="grid" hidden>
+    <section class="panel"><h2 class="resource-title">${icon('device')} 设备 <span>${devices.length}</span></h2>
+      ${deviceRows.join('') || '<p class="empty">暂无设备记录</p>'}</section>
+    <section class="panel"><h2 class="resource-title">${icon('resources')} 额度池 <span>${pools.size}</span></h2>
+      ${poolRows.join('') || '<p class="empty">暂无额度记录</p>'}</section>
+  </section>`
+}
+
+function latest(a,b) {
+  if (!valid(a.at)) return valid(b.at) ? 1 : 0
+  return valid(b.at) ? b.at - a.at : -1
+}
+
+export function renderBoard(snapshot = {}) {
+  snapshot ??= {}
+  const projects = new Map()
+  const items = list(snapshot.cards).map((card,index) => {
+    const name = has(card.project) ? String(card.project) : ''
+    if (!projects.has(name)) projects.set(name,projects.size)
+    return {card, index, checkedAt: snapshot.checkedAt ?? snapshot.at, project:projects.get(name), state:stateOf(card), events:list(card.events).sort(latest)}
+  })
+  const events = items.flatMap(({card,index,events}) => events.map(event => ({card,index,event})))
+    .sort((a,b) => latest(a.event,b.event))
+  const inbox = items.filter(({card}) => card.needsOwner === true).length
+  const views = [['board','工作台'],['inbox','收件箱'],['trace','流程追踪'],['resources','资源']]
+  const mode = new Map([['shadow','影子模式'],['live','运行快照'],['demo','演示数据']]).get(snapshot.mode) || '模式未知'
+  const metrics = [['all','全部任务'],['running','执行中'],['blocked','阻塞'],['review','待验收']]
+  return `<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>工作看板</title><style>${styles}</style></head>
+<body><header><div class="wrap">
+  <div class="head"><span class="mark">${icon('board')}</span><h1>工作看板</h1><span class="mode">${mode}</span>
+    <span class="date">快照 · ${stamp(snapshot.at)}</span></div>
+  <nav aria-label="视图">${views.map(([key,name]) => `<button data-view="${key}" aria-pressed="${key==='board'}">
+    ${icon(key)}${name}${key==='inbox' ? `<small>${inbox}</small>` : ''}</button>`).join('')}</nav>
+</div></header>
+<main class="wrap">
+  ${Number.isSafeInteger(snapshot.flowCount) ? `<p class="muted">已接入流程摘要 · ${snapshot.flowCount} 条，按卡片证据核实执行</p>` : ''}
+  <section id="metrics" aria-label="全部任务概览">${metrics.map(([state,label]) => `<button class="${state}" data-filter="${state}" aria-pressed="${state==='all'}">
+    <span>${icon(state)}${label}</span><strong>${state==='all' ? items.length : items.filter(i=>i.state===state).length}</strong></button>`).join('')}</section>
+  <div id="work" class="grid">
+    <section class="panel results"><div class="tools">
+      <div class="line"><h2><span id="heading">任务列表</span> <span id="count" aria-live="polite">${items.length}</span></h2>
+        <button id="clear" type="button" disabled>清除筛选</button></div>
+      <div class="filters">
+        <label>${icon('search')}<input type="search" id="query" placeholder="搜索标题、卡号或负责人" aria-label="搜索"></label>
+        <select id="project" aria-label="按项目筛选"><option value="">全部项目</option>${Array.from(projects,([name,id])=>`<option value="${id}">${text(name,'项目未知')}</option>`).join('')}</select>
+        <select id="status" aria-label="按状态筛选"><option value="all">全部状态</option>${Object.entries(states).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
+      </div></div>
+      <div id="rows">${items.map(taskRow).join('')}</div>
+      <div id="events" hidden>${events.map(eventRow).join('')}</div>
+      <p id="empty" class="empty" hidden></p>
+    </section>
+    <aside id="aside" class="panel" aria-label="任务详情">
+      <div id="detail"><div class="detail-head"><b>任务详情</b><button id="close" aria-label="关闭详情">${icon('close')}</button></div>
+        <p class="empty" id="hint">选择任务查看详情</p>${items.map(details).join('')}</div>
+    </aside>
+  </div>
+  ${resourcePanels(snapshot)}
+</main>
+<dialog id="sheet" class="panel" aria-label="任务详情"></dialog>
+<script>${client}</script></body></html>`
+}
+
+// All controls operate on this snapshot; no background polling or workflow actions.
+const client = String.raw`
+const el = id => document.getElementById(id)
+const tabs = [...document.querySelectorAll('nav button')]
+const metrics = [...el('metrics').children]
+const rows = [...el('rows').children]
+const events = [...el('events').children]
+const details = [...el('detail').querySelectorAll('article')]
+const query = el('query')
+const statusFilter = el('status')
+const project = el('project')
+const compact = window.matchMedia('(max-width: 860px)')
+const sheet = el('sheet')
+let view = 'board'
+let current = null
+
+const format = new Intl.DateTimeFormat('zh-CN', {
+  year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+})
+for (const time of document.querySelectorAll('time')) {
+  time.textContent = format.format(new Date(time.dateTime))
+}
+const terms = details.map(d => d.textContent.toLowerCase())
+function select(row, open = false) {
+  current?.setAttribute('aria-pressed','false')
+  if (current) details[current.dataset.index].hidden = true
+  current = row
+  el('hint').hidden = !!row
+  if (!row) return
+  row.setAttribute('aria-pressed','true')
+  details[row.dataset.index].hidden = false
+  el('aside').scrollTop = 0
+  if (open && compact.matches) {
+    sheet.append(el('detail'))
+    sheet.showModal()
+    sheet.scrollTop = 0
+  }
+}
+
+function refresh() {
+  const trace = view === 'trace'
+  const inbox = view === 'inbox'
+  const term = query.value.trim().toLowerCase()
+  const state = statusFilter.value
+  const filtered = !!term || project.value !== '' || state !== 'all'
+  el('heading').textContent = trace ? '回调时间线' : inbox ? '待本人处理' : '任务列表'
+  el('clear').disabled = !filtered
+  el('rows').hidden = trace
+  el('events').hidden = !trace
+  for (const button of metrics) button.setAttribute('aria-pressed',button.dataset.filter === state)
+  for (const row of rows) {
+    row.hidden = (inbox && row.dataset.inbox !== 'yes') ||
+      (project.value !== '' && row.dataset.project !== project.value) ||
+      (state !== 'all' && row.dataset.state !== state) ||
+      (term !== '' && !terms[row.dataset.index].includes(term))
+  }
+  if (trace) for (const event of events) event.hidden = rows[event.dataset.index].hidden
+  const visible = (trace ? events : rows).filter(row => !row.hidden)
+  el('count').textContent = visible.length
+  el('empty').hidden = visible.length > 0
+  el('empty').textContent = filtered ? '没有匹配的记录，请调整筛选条件。' :
+    trace ? '暂无回调记录' : inbox ? '暂无需要本人处理的任务' : '暂无任务记录'
+  if (!visible.includes(current)) select(visible[0])
+}
+
+for (const item of [...events,...rows]) item.addEventListener('click',() => select(item,true))
+function resetFilters() {
+  query.value = project.value = ''
+  statusFilter.value = 'all'
+  refresh()
+}
+for (const tab of tabs) tab.addEventListener('click', () => {
+  if (tab.dataset.view === view) return
+  view = tab.dataset.view
+  for (const button of tabs) button.setAttribute('aria-pressed',tab === button)
+  el('metrics').hidden = view !== 'board'
+  el('work').hidden = view === 'resources'
+  el('resources').hidden = view !== 'resources'
+  if (view !== 'resources') resetFilters()
+})
+for (const button of metrics) button.addEventListener('click', () => {
+  statusFilter.value = button.dataset.filter
+  if (statusFilter.value === 'all') resetFilters()
+  else refresh()
+})
+query.addEventListener('input',refresh)
+project.addEventListener('change',refresh)
+statusFilter.addEventListener('change',refresh)
+el('clear').addEventListener('click',resetFilters)
+el('close').addEventListener('click',() => sheet.close())
+sheet.addEventListener('close',() => el('aside').append(el('detail')))
+compact.addEventListener('change',() => { if (sheet.open && !compact.matches) sheet.close() })
+refresh()
+`
+
+const styles = `
+:root{--ink:#162c38;--muted:#5a6d78;--line:#e2e8eb;--mint:#006753;--tint:#e8f7f1;--paper:#fff;--wash:#f3f6f7}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--wash);color:var(--ink);font:14px/1.55 system-ui,-apple-system,"PingFang SC","Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button,input,select{color:inherit;font:inherit;min-width:0}
+button,select{cursor:pointer}
+button{border:0;background:transparent;padding:0}
+button:disabled{color:var(--muted);opacity:.72;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #278675;outline-offset:-3px}
+svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+h1,h2,h3,p,ol,dl,dd{margin:0}
+h1{font-size:21px;letter-spacing:.03em}
+h2{font-size:17px;line-height:1.46}
+h3{font-size:13px}
+code,time,.muted,.meta,.context,.decision,dt,.date{color:var(--muted);font-size:13px}
+code{font:12px/1.5 ui-monospace,"SFMono-Regular",monospace}
+.wrap{width:min(1180px,94%);margin:auto}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+.head,.line,.mark,nav,nav button,.detail-head,.retry,.resource-title,.badge,#metrics span{display:flex;align-items:center;gap:10px;min-width:0}
+.head{padding:21px 0 10px}
+.mark{background:var(--mint);width:34px;height:34px;border-radius:10px;justify-content:center;color:white}
+.mark svg{width:21px;height:21px}
+.mode,small,#count,.resource-title span,.section span{display:inline-block;font-size:12px;font-weight:600;color:var(--muted);background:var(--wash);padding:2px 8px;border-radius:8px;vertical-align:middle}
+.date{margin-left:auto}
+nav{gap:30px}
+nav button{font-weight:600;color:var(--muted);padding:15px 3px 13px;border-bottom:3px solid transparent;gap:7px}
+nav button[aria-pressed=true]{color:var(--mint);border-color:currentColor}
+small{color:var(--mint);background:var(--tint);border-radius:99px}
+main{padding:22px 0 40px}
+#metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
+.panel,#metrics button{background:var(--paper);border:1px solid var(--line);border-radius:15px;box-shadow:0 2px 4px #0c344004}
+#metrics button{text-align:left;padding:16px 19px;border-top:3px solid transparent;background-clip:padding-box}
+#metrics button[aria-pressed=true]{border-color:var(--mint);border-width:1px;box-shadow:inset 0 0 0 1px var(--mint);padding-top:18px}
+#metrics span{font-size:14px;color:var(--muted);font-weight:600}
+#metrics svg{color:var(--tone,var(--mint))}
+#metrics strong{display:block;color:var(--tone,var(--ink));font-size:32px;line-height:1.2;margin-top:6px}
+.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(330px,1fr);gap:20px;align-items:start}
+.panel{min-width:0}
+.line{justify-content:space-between}
+.tools{padding:18px 20px 16px}
+#clear{font-size:13px}
+#clear:enabled{color:var(--mint);font-weight:600}
+.filters{display:grid;grid-template-columns:1.75fr 1fr 1fr;gap:9px;margin-top:14px}
+.filters label{position:relative;min-width:0}
+.filters svg{position:absolute;top:11px;left:11px;color:var(--muted)}
+input,select{border-radius:9px;border:1px solid #d8e0e4;height:40px;background:var(--paper);padding:0 8px;font-size:13px;width:100%;text-overflow:ellipsis}
+input{padding-left:36px}
+.row{width:100%;display:block;text-align:left;padding:17px 20px;border-top:1px solid var(--line)}
+.row:last-of-type{border-radius:0 0 14px 14px}
+.row .line{align-items:flex-start}
+.title{font-weight:650;font-size:15px}
+.meta{margin-top:7px;justify-content:start;align-items:baseline;gap:12px;flex-wrap:wrap;row-gap:4px}
+.meta code{margin-left:auto}
+.meta b{font-size:12px}
+.badge{display:inline-flex;color:var(--tone,var(--muted));background:var(--bg,var(--wash));border-radius:7px;font-size:12px;padding:3px 9px;font-weight:650;flex-shrink:0;gap:5px}
+.badge:before{content:"";height:6px;width:6px;border-radius:50%;background:currentColor}
+.running{--tone:#00705a;--bg:#e6f7ef}
+.blocked{--tone:#a14a17;--bg:#fff1e4}
+.review{--tone:#4a53a1;--bg:#eeefff}
+.unverified{--tone:#94571b;--bg:#fff7d7}
+.done{--tone:#356879;--bg:#edf4f8}
+aside{position:sticky;top:14px;max-height:calc(100dvh - 28px);overflow:auto}
+.detail-head{justify-content:space-between;border-bottom:1px solid var(--line);background:var(--paper);padding:16px 21px;font-size:15px}
+#close{display:none}
+article{padding:20px 21px}
+article h2{margin:12px 0 5px;font-size:19px}
+.summary{background:var(--wash);border-radius:11px;padding:14px 16px;margin:18px 0}
+.summary h3{color:var(--muted);margin-bottom:3px}
+.summary h3:not(:first-child){margin-top:13px}
+.summary strong,.summary.blocked h3:first-child{color:var(--tone)}
+.note{white-space:pre-wrap}
+.retry{margin-top:12px;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.retry svg{width:15px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:10px 20px;align-items:baseline}
+.section{padding:16px 0;border-top:1px solid var(--line);margin-top:18px;font-size:15px}
+ol{list-style:none;padding:0 0 0 5px}
+li{position:relative;border-left:1px solid #c9deda;padding:0 0 17px 17px}
+li:last-child{border-color:transparent;padding-bottom:0}
+li:before{width:8px;height:8px;position:absolute;left:-4.5px;top:7px;background:var(--mint);border-radius:50%;content:""}
+li .note,.decision{margin-top:5px;color:var(--muted)}
+.event b,li b{color:var(--mint)}
+.event .title,.decision{display:block}
+.event .line{margin-bottom:5px}
+.empty{text-align:center;padding:40px 14px;color:var(--muted)}
+#resources{grid-template-columns:repeat(2,minmax(0,1fr))}
+.resource-title{padding:18px 21px}
+.resource-title svg{color:var(--mint)}
+#resources article{border-top:1px solid var(--line)}
+#resources .line{flex-wrap:wrap;margin-bottom:13px}
+#resources b{margin-right:auto;font-size:16px}
+#resources dd{text-align:right}
+@media(hover:hover){.row:hover,#metrics button:hover{background:#f7fbfa}}
+@media(min-width:861px){.row[aria-pressed=true]{box-shadow:inset 4px 0 var(--mint);background:#eff9f5}}
+@media(max-width:860px){
+  #work,#resources{grid-template-columns:minmax(0,1fr)}
+  aside{display:none}
+  body:has(dialog[open]){overflow:hidden}
+  #sheet{margin:auto auto 0;color:var(--ink);width:min(100%,610px);max-width:100%;padding:0 0 env(safe-area-inset-bottom);max-height:91dvh;border-radius:20px 20px 0 0;overscroll-behavior:contain}
+  #sheet::backdrop{background:#0f233c66}
+  .detail-head{position:sticky;top:0;z-index:1;padding:8px 14px 8px 18px}
+  #close{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--wash)}
+}
+@media(max-width:620px){
+  .wrap{width:calc(100% - 24px)}
+  main{padding-top:14px}
+  .head{gap:7px;padding:14px 0 4px;flex-wrap:wrap}
+  h1{font-size:18px}
+  .mark{height:29px;width:29px;border-radius:9px}
+  .mark svg{width:18px}
+  .date,.date time,.mode{font-size:11px}
+  .mode{padding:2px 5px}
+  nav{gap:0;justify-content:space-between}
+  nav svg,#metrics svg{display:none}
+  nav button{gap:4px;font-size:14px;padding:15px 4px 11px}
+  small{padding:1px 6px}
+  #metrics{gap:6px;margin-bottom:14px}
+  #metrics button{padding:10px;border-radius:11px;border-top-width:1px}
+  #metrics button[aria-pressed=true]{padding-top:10px}
+  #metrics span{font-size:12px}
+  #metrics strong{font-size:24px}
+  .tools,.row,article{padding:15px}
+  .filters{grid-template-columns:1fr 1fr}
+  .filters label{grid-column:span 2}
+  input,select{font-size:16px;height:42px}
+  .meta{font-size:12px;gap:7px}
+  .meta code{font-size:11px}
+  .badge{padding:3px 7px}
+  time{font-size:12px}
+}
+`
