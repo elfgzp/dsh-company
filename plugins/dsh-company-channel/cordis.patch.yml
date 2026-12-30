@@ -1,0 +1,3 @@
+- insert:
+    - id: company-channel
+      name: '@elfgzp/dsh-company-channel'
