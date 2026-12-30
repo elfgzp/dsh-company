@@ -212,3 +212,36 @@ test('a click rechecks the registered idle position without allowing provisionin
  assert.equal(await f.desk.verify(pick),false)
  assert.deepEqual(f.desk.candidates(),[])
 })
+
+test('expiring short delays cannot starve the next item in a long position queue',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:20000})
+ const f=fixture(t)
+ f.rows=Array.from({length:116},(_,i)=>({...one,id:'task-'+i,priority:200-i}))
+ await f.desk.refresh()
+ for(let i=0;i<f.rows.length;i++){
+  const [hit]=f.desk.candidates()
+  assert.equal(hit.id,f.rows[i].id)
+  assert(f.desk.defer(hit,Date.now()+1500,true))
+  await f.desk.refresh()
+  t.mock.timers.tick(1600)
+  await f.desk.refresh()
+ }
+ assert.equal(f.desk.candidates()[0].id,'task-0')
+ assert.equal(f.desk.candidates()[0].sessionId,'s-work')
+})
+
+test('new urgent versions bypass a past round but busy and ambiguous inputs still cannot nominate',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:20000})
+ const f=fixture(t)
+ f.rows=[one,{...one,id:'b',priority:2}]
+ await f.desk.refresh()
+ assert(f.desk.defer(f.desk.candidates()[0],Date.now()+12000,true))
+ await f.desk.refresh()
+ f.rows[0]={...one,version:2}
+ f.mode='busy'
+ await f.desk.refresh()
+ assert.equal(f.desk.candidates().length,0)
+ f.mode='idle'
+ await f.desk.refresh()
+ assert.equal(f.desk.candidates()[0].version,2)
+})

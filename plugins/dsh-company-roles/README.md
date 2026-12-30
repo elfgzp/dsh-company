@@ -28,6 +28,6 @@
 
 宿主提供 `companyResources.demand()`、`onUpdate(fn)` 及 `roleDevice()`。第一项返回 release 和 rows。每行有 id、project、version、status、priority 和 reviewRole。主机负责按职责确定跟进岗位，保留原有执行岗位。最后一项返回已核验的 release、deviceId 和 canCreate，失效时返回空值。
 
-订阅 `companyRoles.onUpdate(fn)` 后重新读取 `candidates()`。每个空闲岗位只给一张优先级最高的卡，附同一设备、工作区与会话。用 `await offer(item)` 再核对。无法判定时，`defer(candidate, retryAt)` 接受从当前时间起 1 秒到 5 分钟的绝对毫秒时间，当前岗位可以先看下一单。临时退避仅在进程存活期间有效，持久限流与在途记录仍由执行端负责。没有计时需求时不维护逐单定时器。
+订阅 `companyRoles.onUpdate(fn)` 后重新读取 `candidates()`。每个空闲岗位只给本轮尚未核对、已到期的最高优先级卡，附同一设备、工作区与会话。用 `await offer(item)` 再核对。无法判定时，`defer(candidate, retryAt)` 接受从当前时间起 1 秒到 5 分钟的绝对毫秒时间，当前岗位可以先看下一单。默认到期即恢复原优先级。父流程可用 `defer(candidate, retryAt, true)` 启用轮换。轮换时短退避到期后，同一轮中尚未核对的卡仍然优先，避免队首反复抢占。新版本立即按优先级加入。临时退避仅在进程存活期间有效，持久限流与在途记录仍由执行端负责。没有计时需求时不维护逐单定时器。
 
 `snapshot()` 给看板提供岗位、状态、队首和数量。`await verify(candidate)` 在跳转前只核对已绑定会话。岗位会话和原工单的执行会话分开，后者优先显示。只有实际执行回执可以改变运行状态。

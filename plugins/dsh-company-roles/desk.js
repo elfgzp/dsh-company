@@ -21,7 +21,7 @@ function group(source,bindings){
     if(!text(id)||seen.has(id))throw Error('Ambiguous item')
     seen.add(id)
     if(!text(project)||!text(role)||!Number.isSafeInteger(priority)||!Number.isSafeInteger(version)||version<=0||
-       row.needsOwner||row.paused||row.active||row.blockedBy==='owner'||
+       row.needsOwner||row.paused||row.active||row.busy||row.blockedBy==='owner'||
        !['todo','blocked','pending','review'].includes(status))continue
     const k=key(project,role)
     if(!groups.has(k)){
@@ -38,7 +38,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
   if(!text(deviceId))throw Error('Invalid device')
   let pending,closed=false,invalid=false,last='',report=[],ready=[]
   let timer,rescan=false,published
-  const waiting=new Map()
+  const waiting=new Map(),reviewed=new Set()
   const listeners=new Set()
   const read=()=>group(resources,bindings())
   // Share a single deadline across positions. Never poll an empty queue.
@@ -55,7 +55,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
     },Math.max(1,Math.min(300000,due-Date.now())))
     timer.unref?.()
   }
-  function defer(offer,retryAt){
+  function defer(offer,retryAt,rotate=false){
     const delay=Number.isSafeInteger(retryAt)?retryAt-Date.now():0
     if(closed||invalid||delay<1000||delay>300000)return false
     try{
@@ -66,6 +66,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
       if(published!==revision){changed();return false}
       if(closed||invalid||!ready.includes(hit))return false
       waiting.set(stage(hit),retryAt)
+      if(rotate===true)reviewed.add(stage(hit))
       ready=ready.filter(item=>item!==hit)
       arm()
       // An onUpdate consumer may defer during publication. Its wake must
@@ -77,10 +78,15 @@ export function openDesk({resources,slots,deviceId,bindings}){
   }
   async function scan(){
     const list=read(),revision=JSON.stringify(list),next=[],offers=[]
-    const at=Date.now(),live=new Set()
+    const at=Date.now(),live=new Set(),finished=[]
     const ordered=list.map(g=>{
       for(const item of g.items)live.add(stage(item))
-      return {...g,first:g.items.find(item=>!(waiting.get(stage(item))>at))}
+      // Let the rest of this position get a turn when a short delay
+      // expires. A new version joins in priority order without inheriting it.
+      const due=item=>!(waiting.get(stage(item))>at)
+      const first=g.items.find(item=>!reviewed.has(stage(item))&&due(item))
+      if(!first&&g.items.every(item=>reviewed.has(stage(item))))finished.push(...g.items)
+      return {...g,first:first??g.items.find(due)}
     }).sort((a,b)=>a.first&&b.first?compare(a.first,b.first):Number(!!b.first)-Number(!!a.first))
     for(const {project,role,spec,state,items,first} of ordered){
       if(closed||invalid||rescan)return false
@@ -95,6 +101,8 @@ export function openDesk({resources,slots,deviceId,bindings}){
       }
     }
     if(closed||invalid||rescan||revision!==JSON.stringify(read()))return false
+    for(const item of finished)reviewed.delete(stage(item))
+    for(const k of reviewed)if(!live.has(k))reviewed.delete(k)
     const size=waiting.size
     for(const [k,until] of waiting)if(!live.has(k)||until<=at)waiting.delete(k)
     if(size!==waiting.size)arm()
@@ -156,6 +164,6 @@ export function openDesk({resources,slots,deviceId,bindings}){
         return closed?'offline':state
       }catch{return 'uncertain'}
     },
-    close(){if(!closed){closed=true;clearTimeout(timer);waiting.clear();ready=[];report=[];listeners.clear();off()}}
+    close(){if(!closed){closed=true;clearTimeout(timer);waiting.clear();reviewed.clear();ready=[];report=[];listeners.clear();off()}}
   })
 }

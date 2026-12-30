@@ -60,7 +60,7 @@ export function apply(ctx){
         return []
       },
       verify:async input=>await desk?.verify(input)??false,
-      defer:(offer,retryAt)=>desk?.defer(offer,retryAt)??false,
+      defer:(offer,retryAt,rotate)=>desk?.defer(offer,retryAt,rotate)??false,
       refresh:async()=>await ready()?.refresh()??false,
       probe:async(project,role)=>await ready()?.probe(project,role)??'offline',
       offer:async item=>await ready()?.offer(item)??null,
