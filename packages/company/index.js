@@ -1,6 +1,5 @@
 import { deriveProjects } from '../projects/index.js'
 import { openLoop, withBudget } from '../loop/index.js'
-import { openJournal } from '../runtime/index.js'
 import { dispatchOnce } from '../dispatch/index.js'
 
 // One instance per trusted company and dedicated local database.
@@ -16,7 +15,7 @@ export function openCompany(path, definition, adapters = {}) {
   const observeDeadlines = checks !== undefined
   let current = { complete: true, projects: [], subscriptions: [] }
   deriveProjects(company, [], current)
-  const journal = openJournal(path)
+  let journal
   const running = new Set()
   let generation = 0
   let closed = false, ready = false
@@ -45,7 +44,7 @@ export function openCompany(path, definition, adapters = {}) {
     }))
     // With derived checks, time and refreshed caches supply observations only.
     // Only the ordinary event/explicit refresh path may seek a fresh grant.
-    if (cause === 'check' || (observeDeadlines && cause === 'deadline')) return
+    if (cause === 'receipt' || cause === 'check' || (observeDeadlines && cause === 'deadline')) return
     if (!ready || company.paused || !adapters.authority || !adapters.acceptIfIdle) return
     async function tryCandidates() {
       for (const candidate of candidates) {
@@ -72,13 +71,11 @@ export function openCompany(path, definition, adapters = {}) {
     running.add(task)
   }
 
-  let loop
-  try {
-    loop = openLoop(path, {
-      company, devices, budget, now, checks, schedule: adapters.schedule,
-      onError: adapters.onError, onChange: update
-    })
-  } catch (error) { journal.close(); throw error }
+  const loop = openLoop(path, {
+    company, devices, budget, now, checks, schedule: adapters.schedule,
+    attachJournal(value) { journal = value },
+    onError: adapters.onError, onChange: update
+  })
   startup = false
   ready = true
   return {
@@ -91,7 +88,7 @@ export function openCompany(path, definition, adapters = {}) {
       }
       return loop.receive(event)
     },
-    receipt: journal.receive,
+    receipt: loop.receipt,
     readAttempt: journal.read,
     snapshot: loop.snapshot,
     registry: loop.registry,
@@ -103,9 +100,8 @@ export function openCompany(path, definition, adapters = {}) {
     async close() {
       if (closed) return
       closed = true
-      loop.close()
       await Promise.allSettled([...running])
-      journal.close()
+      loop.close()
     }
   }
 }

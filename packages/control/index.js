@@ -25,13 +25,36 @@ export function reduceReceipt(state, event) {
 
   const next = { ...state, sequence: event.sequence }
   if (event.type === 'stopped' && event.writerStopped === true && event.reconciled === true) {
+    // An independent stop can be command-scoped. A turn-scoped stop must
+    // match the observed turn, even after its activity expired.
+    if ((event.turn !== undefined || event.startSeq !== undefined || event.toolSeq !== undefined) &&
+        (state.turn === undefined || event.turn !== state.turn || event.startSeq !== state.startSeq)) return state
     return { ...next, phase: 'released', activeUntil: 0 }
   }
   if (event.type === 'accepted' && state.phase === 'pending') {
     return { ...next, phase: 'accepted' }
   }
+  if (!['accepted','active'].includes(state.phase)) return state
+  if (event.type === 'unobserved' && state.phase === 'active') {
+    // A signed observer can withdraw legacy activity without granting any
+    // authority to release a writer or renew its evidence.
+    if (event.turn !== undefined || event.startSeq !== undefined) {
+      if (![event.turn,event.startSeq].every(v => Number.isSafeInteger(v) && v >= 0) ||
+          (state.turn !== undefined && (event.turn !== state.turn || event.startSeq !== state.startSeq))) return state
+    }
+    return { ...next, phase: 'accepted', activeUntil: 0 }
+  }
   if (event.type === 'tool.result' && validId(event.evidenceRef) &&
       Number.isSafeInteger(event.activeUntil) && event.activeUntil > 0) {
+    const { turn, startSeq, toolSeq } = event
+    // Without a cursor, only the first result immediately after acceptance
+    // is verifiable. Expiry preserves sequence, so it cannot reset this gate.
+    if (state.turn !== undefined || [turn,startSeq,toolSeq].some(v => v !== undefined)) {
+      if (![turn,startSeq,toolSeq].every(v => Number.isSafeInteger(v) && v >= 0) ||
+          toolSeq <= startSeq || (state.turn !== undefined &&
+          (turn !== state.turn || startSeq !== state.startSeq || toolSeq <= state.toolSeq))) return state
+      Object.assign(next, {turn, startSeq, toolSeq})
+    } else if (state.phase !== 'accepted' || state.sequence !== 1) return state
     return { ...next, phase: 'active', activeUntil: event.activeUntil }
   }
   return state
