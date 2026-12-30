@@ -2,7 +2,7 @@
 // messaging, dispatch or authority adapter. An offer is never a grant.
 const text=s=>typeof s==='string'&&s.trim()===s&&s.length>0&&s.length<=160&&!/[\u0000-\u001f]/.test(s)
 const key=(project,role)=>JSON.stringify([project,role])
-const stage=({project,id,version,status,role,release})=>JSON.stringify([project,id,version,status,role,release])
+const stage=({project,id,version,status,role,release,workspaceId})=>JSON.stringify([project,id,version,status,role,release,workspaceId])
 const compare=(a,b)=>b.priority-a.priority||a.id.localeCompare(b.id)
 function exact(offer,expected){
   return !!offer&&Object.getPrototypeOf(offer)===Object.prototype&&
@@ -29,7 +29,8 @@ function group(source,bindings){
       const spec=matches.length===1?structuredClone(matches[0]):null
       groups.set(k,{project,role,spec,state:matches.length?'conflict':'unbound',items:[]})
     }
-    groups.get(k).items.push({release,id,project,role,status,priority,version,gap:row.gap,continuation:row.continuation})
+    const g=groups.get(k)
+    g.items.push({release,id,project,role,status,priority,version,gap:row.gap,continuation:row.continuation,workspaceId:g.spec?.workspaceId})
   }
   for(const g of groups.values())g.items.sort(compare)
   return [...groups.values()].sort((a,b)=>compare(a.items[0],b.items[0]))
@@ -37,7 +38,7 @@ function group(source,bindings){
 export function openDesk({resources,slots,deviceId,bindings}){
   if(!text(deviceId))throw Error('Invalid device')
   let pending,closed=false,invalid=false,last='',report=[],ready=[]
-  let timer,rescan=false,published
+  let timer,rescan=false,published,restored=false
   const waiting=new Map(),reviewed=new Set()
   const listeners=new Set()
   const read=()=>group(resources,bindings())
@@ -67,6 +68,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
       if(closed||invalid||!ready.includes(hit))return false
       waiting.set(stage(hit),retryAt)
       if(rotate===true)reviewed.add(stage(hit))
+      slots.checkpoint?.(waiting,reviewed)
       ready=ready.filter(item=>item!==hit)
       arm()
       // An onUpdate consumer may defer during publication. Its wake must
@@ -78,9 +80,16 @@ export function openDesk({resources,slots,deviceId,bindings}){
   }
   async function scan(){
     const list=read(),revision=JSON.stringify(list),next=[],offers=[]
-    const at=Date.now(),live=new Set(),finished=[]
+    const at=Date.now(),live=new Set(list.flatMap(g=>g.items.map(stage))),finished=[]
+    if(!restored&&live.size){
+      restored=true
+      for(const [k,until,rotated] of slots.restore?.(live,at)??[]){
+        if(rotated)reviewed.add(k)
+        if(until>at)waiting.set(k,until)
+      }
+      if(waiting.size)arm()
+    }
     const ordered=list.map(g=>{
-      for(const item of g.items)live.add(stage(item))
       // Let the rest of this position get a turn when a short delay
       // expires. A new version joins in priority order without inheriting it.
       const due=item=>!(waiting.get(stage(item))>at)
@@ -115,11 +124,13 @@ export function openDesk({resources,slots,deviceId,bindings}){
       }
     }
     if(closed||invalid||rescan||revision!==JSON.stringify(read()))return false
+    const prior=reviewed.size
     for(const item of finished)reviewed.delete(stage(item))
     for(const k of reviewed)if(!live.has(k))reviewed.delete(k)
     const size=waiting.size
     for(const [k,until] of waiting)if(!live.has(k)||until<=at)waiting.delete(k)
     if(size!==waiting.size)arm()
+    if(prior!==reviewed.size||size!==waiting.size)slots.checkpoint?.(waiting,reviewed)
     published=revision
     publish(next,offers)
     return true
