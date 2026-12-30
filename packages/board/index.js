@@ -158,6 +158,8 @@ export function renderBoard(snapshot = {}) {
   const inbox = items.filter(({card}) => card.needsOwner === true).length
   const views = [['board','工作台'],['inbox','收件箱'],['trace','流程追踪'],['resources','资源']]
   const mode = new Map([['shadow','影子模式'],['live','运行快照'],['demo','演示数据']]).get(snapshot.mode) || '模式未知'
+  const age = valid(snapshot.at) && valid(snapshot.checkedAt) && snapshot.checkedAt >= snapshot.at
+    ? ' · 读取时距采集 ' + Math.floor((snapshot.checkedAt - snapshot.at) / 60000) + ' 分钟' : ''
   const metrics = [['all','全部任务'],['running','执行中'],['blocked','阻塞'],['review','待验收']]
   return `<!doctype html>
 <html lang="zh-CN"><head>
@@ -166,12 +168,13 @@ export function renderBoard(snapshot = {}) {
 <title>工作看板</title><style>${styles}</style></head>
 <body><header><div class="wrap">
   <div class="head"><span class="mark">${icon('board')}</span><h1>工作看板</h1><span class="mode">${mode}</span>
-    <span class="date">快照 · ${stamp(snapshot.at)}</span></div>
+    <span class="date">快照 · ${stamp(snapshot.at)}${age}</span></div>
   <nav aria-label="视图">${views.map(([key,name]) => `<button data-view="${key}" aria-pressed="${key==='board'}">
     ${icon(key)}${name}${key==='inbox' ? `<small>${inbox}</small>` : ''}</button>`).join('')}</nav>
 </div></header>
 <main class="wrap">
-  ${Number.isSafeInteger(snapshot.flowCount) ? `<p class="muted">已接入流程摘要 · ${snapshot.flowCount} 条，按卡片证据核实执行</p>` : ''}
+  ${Number.isSafeInteger(snapshot.flowCount) ? `<p class="muted">已接入流程摘要 ${snapshot.flowCount} 条 · 按卡片证据核实执行</p>` : ''}
+  ${snapshot.mode === 'shadow' && Number.isSafeInteger(snapshot.subscriptionCount) ? `<p class="muted">拟跟进 ${snapshot.subscriptionCount} 张卡 · 仅对照，未派发</p>` : ''}
   <section id="metrics" aria-label="全部任务概览">${metrics.map(([state,label]) => `<button class="${state}" data-filter="${state}" aria-pressed="${state==='all'}">
     <span>${icon(state)}${label}</span><strong>${state==='all' ? items.length : items.filter(i=>i.state===state).length}</strong></button>`).join('')}</section>
   <div id="work" class="grid">

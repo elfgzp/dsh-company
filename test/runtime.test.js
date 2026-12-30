@@ -31,3 +31,36 @@ test('the original grant and callback survive reconnection, restart and replay',
   assert.equal(restored.read('work').sequence, 1)
   restored.close()
 })
+
+test('an unresolved writer holds the domain across cards and cannot be evicted by age', () => {
+  const db = runtime.openJournal(':memory:')
+  try {
+    const other = { ...grant, operationId: 'other', deviceId: 'two', runId: 'next', sessionId: 'another' }
+    assert.equal(db.grant({ ...grant, domain: 'document' }).status, 'bound')
+    assert.equal(db.grant({ ...other, domain: 'document' }).status, 'occupied')
+    assert.equal(db.grant({ ...other, domain: 'unrelated', sessionId: grant.sessionId }).status, 'occupied')
+    const stop = { ...grant, domain: 'document', sequence: 1, type: 'stopped', writerStopped: true, reconciled: true }
+    assert.equal(db.receive(stop).status, 'applied')
+    assert.equal(db.grant({ ...other, domain: 'document' }).status, 'bound')
+    assert.equal(db.receive(stop).status, 'duplicate')
+    assert.equal(db.read('other').phase, 'pending')
+  } finally { db.close() }
+})
+
+test('every bound identity must match before releasing another writer or reservation', t => {
+  const db = runtime.openJournal(':memory:')
+  t.after(() => db.close())
+  const full = { ...grant, cardId: 'entry', version: 1, domain: 'site', poolId: 'p', reservationId: 'first' }
+  const stop = { ...full, sequence: 1, type: 'stopped', writerStopped: true, reconciled: true }
+  assert.equal(db.grant(full).status, 'bound')
+  for (const key of ['domain','cardId','version','poolId','reservationId']) {
+    for (const value of [undefined,'other'])
+      assert.equal(db.receive({ ...stop, [key]: value }).status, 'mismatch')
+  }
+  assert.equal(db.read(full.operationId).phase, 'pending')
+  const moved = { ...full, domain:'other', sessionId:'another', operationId:'new', runId:'later' }
+  assert.equal(db.grant({ ...moved, reservationId:'other' }).status, 'occupied')
+  assert.equal(db.grant({ ...moved, cardId:'other' }).status, 'occupied')
+  assert.equal(db.receive(stop).status, 'applied')
+  assert.equal(db.grant({ ...moved, cardId:'other' }).status, 'occupied')
+})

@@ -2,11 +2,11 @@
 
 一个面向 DeepSeek Harness 的开源插件。用回调跟进项目中的每张卡，遇到限流、设备离线、验收缺件或交接不清时，显示原因、责任人和下一次复查条件。
 
-**0.1.0-alpha.1** 提供只读看板、状态判断、候选选择、持久化事件收件箱、执行回执和到期复核。默认没有数据源、外发、自动派工或模型调用。加载插件不会扫描本机项目。数据由机主安装并授权的适配器提供。
+**0.1.0-alpha.2** 增加项目和卡片订阅推导、阻塞复核、消息分类和受控移交。插件默认提供只读看板和进程内服务。加载时不扫描本机项目，不启动派工，不外发消息，也不调用模型。
 
 ## 快速验证
 
-使用 Node.js 22.19 或 24 及以上的兼容版本。事件和执行记录使用内置的 `node:sqlite`。
+使用 Node.js 22.19 及以上的 22.x 版本，或 Node.js 24 及以上版本。事件和执行记录使用内置的 `node:sqlite`。
 
 ```sh
 git clone https://github.com/elfgzp/dsh-company.git
@@ -15,7 +15,30 @@ node --test
 node examples/callback.mjs
 ```
 
-示例使用内存数据库。先报告预算不足，再提交恢复后的新版本，输出每次判断。相同事件重复到达只处理一次。
+示例在内存数据库中重放一条重复事件，再提交恢复和结束两个新版本。预期输出 `hold → recheck → retire`。要查看一张原卡怎样派生当前阶段的订阅，可在仓库根目录用 Node.js 的 ESM 模式运行下面的示例。
+
+```js
+import { openCompany } from '@elfgzp/dsh-company/company'
+
+const app = openCompany(':memory:', { id: 'demo', version: 1, projects: ['design'] }, {
+  onChange({ subscriptions, decisions }) {
+    console.log(subscriptions.length, decisions[0].action)
+  }
+})
+try {
+  app.receive({
+    source: 'demo', eventId: 'first', version: 1,
+    card: { id: 'proof', project: 'design', status: 'blocked', blockedBy: 'device',
+      active: false, needsOwner: false, retryAt: null }
+  })
+} finally {
+  await app.close()
+}
+```
+
+输出 `1 recheck`，表示一张卡正在跟进，下一步要复核设备。示例只计算订阅和判断，没有配置交接权限或执行端。
+
+## 在 DSH 里打开
 
 在已配置 Web 应用的 DSH 测试环境中，可从插件管理页安装此仓库的 Git 地址。命令行安装本地副本时，在仓库目录执行下列命令。把 `trial` 换成目标测试配置。
 
@@ -23,28 +46,26 @@ node examples/callback.mjs
 dsh plugin --profile trial add "link:$PWD"
 ```
 
-检查目标配置的 `dsh.profile.bundles` 包含 `@elfgzp/dsh-company`，使用 `dsh --profile trial --dump-config` 核对 `company-policies`。启动对应实例，从侧栏打开「一人公司」。首次打开没有卡片是正常的。只加载一个已检查的视图适配器。移除适配器后页面恢复为空，刷新可以重新取数。
-
-## 四个视图
+检查目标配置的 `dsh.profile.bundles` 包含 `@elfgzp/dsh-company`，使用 `dsh --profile trial --dump-config` 核对 `company-policies`。启动对应实例，从侧栏打开「一人公司」。首次打开没有卡片是正常的。机主授权的适配器通过 `companyPolicies.registerView(read)` 提供一份经过筛选的快照。同一时间只接入一个视图提供方。
 
 | 页面 | 看什么 |
 |---|---|
 | 工作台 | 按项目、状态和关键词筛选，点卡片查看责任岗、执行证据、恢复条件和复查时间 |
-| 收件箱 | 只显示已确认需要本人处理的事项。普通阻塞留在内部跟进 |
-| 流程追踪 | 从原卡查父级、模板和最近的状态回执 |
-| 资源 | 按设备看负载和容量，按额度池及窗口区分剩余、预留、过期与退避 |
+| 收件箱 | 查看已标记为需要本人处理的事项。内部复核和技术咨询留在原卡 |
+| 流程追踪 | 从原卡查父级、模板和最近的状态回执。拟跟进数与接入的流程摘要数分别显示 |
+| 资源 | 查看设备负载、可用内存和磁盘，以及按实际额度池分组的窗口、预留、过期和退避 |
 
-## 模块边界
+页面刷新只重新读取快照。视图提供方应只读，移除后刷新恢复为空。看板不会把拟跟进、投递受理或历史会话计为执行中。
 
-| 模块 | 能力 |
+## 按需接入
+
+| 用途 | 接口和边界 |
 |---|---|
-| `events`、`loop` | 每个来源和事件一次收件。按卡片版本更新。保留一个最近期限，恢复后从本地记录重算 |
-| `workflow`、`planner` | 七种阶段、跨项目排序、跳过缺条件项，给出一项候选和每张卡的理由 |
-| `budget`、`devices` | 多窗口、预留、冷却时间、设备能力、内存、磁盘、处理器和并发 |
-| `control`、`runtime` | 绑定操作、执行、设备和会话。检查序号、旧写者停写及结果核清 |
-| `flowboard`、`hopper` | 显式接入流程摘要和远端会话查忙。缺少接口或证据时不推断执行成功 |
-| `host`、`board` | DSH 服务、仅机主可读的页面及隔离渲染 |
-
-[设置同步](https://github.com/elfgzp/dsh-settings-sync)、[跨设备会话](https://github.com/elfgzp/dsh-session-hopper)、[流程管理](https://github.com/elfgzp/dsh-flowboard)和[模型切换](https://github.com/elfgzp/dsh-model-round-robin)各自独立维护。基础看板可以独立运行。适配器能力需要逐项确认。
+| 观察卡片 | `openInbox` 保存事件，`openLoop` 按回调和最近复查时间重算。只使用这两个模块即可观察候选 |
+| 推导项目流程 | `deriveProjects` 比对完整快照，给出项目和订阅变更。每张未暂停的原卡只跟进当前阶段，换版或转阶段时替换旧订阅 |
+| 核对执行条件 | `assessCard`、`plan` 结合优先级、设备、会话和预算给出建议。共享额度池要一起检查所有窗口 |
+| 处理阻塞和回复 | `planRecovery`、`classifyMessage`、`renderOwnerQuestion` 分别给出复核建议、消息分类和可供检查的问题文本。接入方负责身份、投递和去重 |
+| 受控移交 | `openCompany` 组合订阅、调度和执行记录。只有接入方同时提供授权回调和执行端，才可能向指定会话移交。执行回执由 `openJournal` 记录 |
+| 可选观测 | `observeFlows` 读取流程摘要，`inspectHopper` 查询已授权远端会话和队列状态。缺少接口时基础看板仍可独立使用 |
 
 参见[接入和恢复约定](docs/architecture.md)及[测试记录](docs/validation.md)。本仓库采用 [MIT](LICENSE) 许可。

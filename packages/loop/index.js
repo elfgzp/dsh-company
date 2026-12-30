@@ -31,7 +31,7 @@ export function openLoop(path, { now = Date.now, schedule = later, devices = () 
         try { reconcile() } catch (error) { onError(error) }
       }, Math.min(...deadlines) - at)
     }
-    if (cards.length) onChange({ ...result, at })
+    if (cards.length) onChange({ ...result, at, cards })
   }
   try { reconcile() } catch (error) { cancel?.(); db.close(); throw error }
   return {

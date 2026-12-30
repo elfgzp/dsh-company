@@ -1,3 +1,7 @@
+import { openCompany } from './packages/company/index.js'
+import { deriveProjects } from './packages/projects/index.js'
+import { classifyMessage, renderOwnerQuestion } from './packages/messages/index.js'
+import { planRecovery } from './packages/recovery/index.js'
 import { openLoop } from './packages/loop/index.js'
 import { observeFlows } from './packages/flowboard/index.js'
 import { inspectHopper } from './packages/hopper/index.js'
@@ -18,6 +22,7 @@ export function apply(ctx) {
   let summary = null
   const service = Object.freeze({
     version: 1, openLoop, observeFlows, inspectHopper, openInbox, plan, assessCard, openJournal, isRunning,
+    openCompany, deriveProjects, classifyMessage, renderOwnerQuestion, planRecovery,
     registerView: workspace.registerView, flowSummary: () => structuredClone(summary)
   })
   ctx.inject?.(['flowboardSources'], child => {

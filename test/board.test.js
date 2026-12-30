@@ -97,3 +97,17 @@ test('expired observations stay visibly separate from an available balance', () 
   assert.ok(html.includes('已过期'))
   assert.ok(!html.includes('退避中'))
 })
+
+test('shadow subscriptions and active flow counts have separate meanings', () => {
+  const html = renderBoard({ mode:'shadow', subscriptionCount:3, flowCount:0 })
+  assert.ok(html.includes('拟跟进 3 张卡'))
+  assert.ok(html.includes('流程摘要 0 条'))
+  assert.equal(html.includes('data-state="running"'), false)
+})
+
+test('an old source timestamp stays distinct from the time of opening a view', () => {
+  const old = renderBoard({mode:'shadow', at, checkedAt:at+43*60000})
+  assert.ok(old.includes('读取时距采集 43 分钟'))
+  assert.ok(!renderBoard({mode:'shadow', at}).includes('读取时距采集'))
+  assert.ok(!renderBoard({mode:'shadow', at, checkedAt:at-1}).includes('读取时距采集'))
+})

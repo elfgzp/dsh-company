@@ -1,42 +1,76 @@
 # 接入和恢复约定
 
-## 同一个动作只由一个组件签发
+## 从卡片回调到执行回执
 
 ```mermaid
 flowchart TD
-  P[Project adapter] -->|Trusted card revision| I[Inbox]
-  I --> L[Stage assessment]
-  T[One deadline] -->|Recheck| L
-  L --> R[Rank eligible work]
-  D[Device availability] --> R
-  Q[Budget windows] --> R
-  R -->|Candidate| A[Authorized coordinator]
-  A -->|Confirmed grant| J[Execution journal]
-  E[Execution adapter] -->|Ordered receipts| J
-  J -->|Verified facts| P
-  F[Flowboard commit] -->|Summary| V[Owner view]
-  H[Hopper session] -->|Occupancy evidence| A
-  I --> V
+  P[可信项目适配器] -->|原卡完整版本| I[本地事件收件箱]
+  I --> L[重算当前阶段和候选]
+  T[最近一次复查时间] --> L
+  D[设备观测和额度窗口] --> L
+  L --> S[项目和阶段订阅差异]
+  L -->|按优先级逐项核对| A[调度端确认授权与预占]
+  A -->|复查设备和绑定| J[写入执行记录]
+  J -->|新绑定| W[执行端原子查忙并受理]
+  W -->|按序回执| J
+  J -->|核对原卡并提交新版本| P
+  S --> V[只读视图适配器]
+  J --> V
+  V --> B[机主看板]
 ```
 
-图中项目适配器、授权调度端和执行端由部署者提供。默认插件只计算决定、记录回执和展示结果。实际派发、预占和确认停写属于可信调度端。不得直接把候选交给聊天接口。
+插件加载时注册服务和机主看板。项目、设备、授权和执行端由接入方提供。箭头表示接入后的数据流，跨端操作需要单独实现。每个工作空间使用一个可信调度实例和独立的本地数据库。
 
-## 插件服务
+## 公共服务
 
-DSH 侧通过 `companyPolicies` 注入，先核对 `version === 1`。所有时间均为整数毫秒。各模块也可按 package.json 的子路径导入。
+在 DSH 中注入 `companyPolicies`，核对 `version === 1`。时间戳使用整数毫秒。服务接口也可以通过相应模块单独使用，子路径以 [package.json](../package.json) 的 `exports` 为准。下面各层可独立接入。
 
-| 接口 | 调用约定 |
+| 接口 | 作用 |
 |---|---|
-| `registerView(read)` | 单一视图提供方，返回解除函数。read 返回 {at,mode,cards,devices,pools}。机主看板只读取允许展示的字段。原始事件、凭据和会话正文由接入方预先剔除 |
-| `openLoop(path, options)` | 单个调度实例持有本地数据库。receive 接受 {source,eventId,version,card}。高版本携带完整事实，不能传增量补丁。batch 合并同步重算，每条事件独立提交。启动和最近期限到达时重算。onChange 只供更新视图，可被重复调用，不能当投递命令。停用时 close |
-| `openInbox(path)` | 支持 ingest、snapshot、due 和 close。按来源和事件去重，按卡片稳定编号及版本检查冲突。重放终态不能重建，交接来源需独立迁移。冲突时隔离原卡并保留证据 |
-| `plan(cards, devices, now)` | 数值 priority 越高越优先，同级保留上游顺序。每张卡传完整 requirements 和每台设备可用的 routes。共享实际池必须使用同一个稳定 ID。余额、预占和成本须为同一单位，当前报价的全部窗口都要在场 |
-| `openJournal(path)` | grant 绑定操作、设备、会话、运行号与执行权代次。receive 处理 accepted、tool.result、stopped。回执按执行序号递增，遇 gap 先补查。重复请求返回 duplicate，不代表允许再发送。停写和副作用均核清后才可用更高代次承接 |
-| `observeFlows(source, onSummary)` | 接入支持 subscribeState 及 getStateSummary 的 Flowboard。先订阅再读回。重连重新取摘要。流程状态不能单独证明工具正在运行 |
-| `inspectHopper(binding, readers)` | 授权的只读设备清单、指定会话元数据与独立队列观测。缺少任何证据返回 unknown。调用方提供硬超时，状态检查不能代替执行端原子拒绝忙时排队 |
+| `registerView(read)` | 注册唯一的快照读取函数，返回解除函数。看板只允许机主通过 GET 读取，移除提供方后返回空视图 |
+| `openInbox(path)`、`openLoop(path, options)` | 本地持久收件和到期复查。只需判断候选时使用这一层 |
+| `deriveProjects(company, cards, current)` | 给出缺少的项目、要退订的旧阶段、要订阅的新阶段 |
+| `assessCard(card, now)`、`plan(cards, devices, now)` | 判断阶段，核对设备和预算，返回逐卡说明和首个候选 |
+| `openCompany(path, definition, adapters)` | 组合收件、订阅推导、候选选择和执行记录。移交需要显式提供授权和执行端两个回调 |
+| `openJournal(path)`、`isRunning(state, now)` | 保存执行绑定和按序回执，核对工具证据是否仍有效 |
+| `planRecovery`、`classifyMessage`、`renderOwnerQuestion` | 分别计算阻塞复核建议、消息类别和问题文本。由接入方调用，不会自行发信 |
+| `observeFlows`、`flowSummary()`、`inspectHopper` | 可选的流程摘要和远端会话观测 |
 
-每个项目使用全局唯一的卡片和操作编号。授权、身份、最新阶段、工作区和已审定写入范围从可信适配器取得。适配器负责先核实事件的真实性与时效，限制工具证据的有效期。旧设备重连时先对账。网络中断、超时和没有回执都不能释放原写者。数据库只在本机写入，不能用配置同步工具合并多个运行账本。
+### 只读视图
 
-## 可以公开的内容
+`read()` 返回 `{ at, mode, cards, devices, pools }`。对照模式使用 `mode: 'shadow'`，可带 `subscriptionCount` 展示拟跟进数。看板把 `in_progress` 中有会话且 `active === true` 的卡片计入执行中。适配器应在每次读取时按原卡、同一次执行和近期工具回执重新计算 `active`。只有确认需要本人介入时才设置 `needsOwner`。
 
-源码、通用接口、合成用例、复现实验步骤。设置同步只处理明确允许共享的配置，设备授权、在途任务和计费事实逐端重新核验。不要上传真实快照、内部系统地址、会话链接、机主标识、密钥、证书、运行数据库、原始日志或真实业务截图。
+页面刷新只调用读取函数。不要把调度实例的 `refresh()` 放入读取函数，启用移交后它会重算候选并可能触发执行。只读快照中的展示名称、短编号和历史读数不能用作授权、路由或报价。
+
+### 回调和阶段订阅
+
+1. 调用 `openCompany` 时提供 `{ id, version, projects, paused? }`。模板版本为正整数，项目为唯一编号数组。接入方先核实来源、版本和原卡身份，再调用 `receive({ source, eventId, version, card })`。这是进程内调用，插件没有对外开放写入路由。
+2. 每个新版本传完整事实。卡片至少包含 `id`、`project`、`status`、布尔值 `active` 和 `needsOwner`，以及时间戳或空值 `retryAt`。只接入原卡，显式标记来源时使用 `origin: 'original'`。事件编号在同一来源内唯一，卡片编号跨项目唯一。相同版本重复提交不会重算，旧版本不覆盖新版本，来源或内容冲突会拒绝写入。终态不能改回活动阶段。
+3. `pending`、`todo`、`in_progress`、`blocked`、`review` 分别跟进当前阶段。订阅键包含公司、模板版本、项目、卡片、阶段和卡片版本。新版本替换旧订阅，完成或取消时退订。订阅只表示应跟进的对象，不会给每张卡建一个系统定时器。
+4. 独立调用 `deriveProjects` 时，原卡必须带 `origin: 'original'`。提供同一时点的完整定义、原卡和 `current: { complete, projects, subscriptions }`。快照不完整或公司暂停时返回空变更。只在确认完整后才依据缺失项退订，保留人工暂停的现存订阅。返回的 `createProjects`、`retire`、`subscribe` 由接入方与实际平台对账。
+5. `batch(fn)` 合并同步重算，每条事件独立提交。循环按卡片与判断结果中最近的未来期限唤醒。没有到期项时等待回调。运行重启从收件记录重新推导订阅，本地差异可能再次出现。同步外部订阅时按稳定键去重。
+
+## 受控移交
+
+`openCompany` 启动时只恢复观察。后续新卡片版本、到期复查或显式 `refresh()` 可触发新一轮。通过 `onChange` 读取 `{ at, changes, subscriptions, decisions, candidate }`，不要据此直接投递。只接入观测时省略 `authority` 和 `acceptIfIdle`。
+
+1. **筛选候选卡片。** 数值 `priority` 越高越优先，同级保留传给规划器的顺序。卡片传入 `requirements` 和 `routes`，每台设备只能对应一条路径。同步的 `devices()` 提供最新授权、能力、内存、目标卷空间、处理器和并发读数。相同额度池在所有路径上使用同一个编号，传齐所有窗口，余额、预留和成本使用同一单位。独立池可接替受限池，达到恢复时间后仍需有足够余额。
+2. **确认绑定。** 仅跟进当前订阅、已有可复用会话且明确停写的候选。同步回调 `authority({ card, candidate, subscription })` 复核最新授权和独占范围，完成外部资源预占后返回绑定。拒绝时可跳过当前卡。绑定包含 `confirmed: true`、`cardId`、`version`、`deviceId`、`sessionId`、`poolId`、`domain`、`reservationId`、`operationId`、`runId`、`epoch` 和 `validUntil`。
+3. **先记账，再受理。** `dispatchOnce` 通过 `/dispatch` 子路径导出。它重新核对候选与绑定，先写入本地执行记录，只有新绑定才调用 `acceptIfIdle(command)`。执行端要原子检查会话和队列、拒绝忙时排队，并在产生副作用前持久记录操作与代次。执行端应验证授权仍有效。接入方负责调用超时和资源预占的核销。
+4. **区分拒绝与结果未知。** 本地 `hold`、`occupied`、`duplicate` 表示本次没有重新投递，可检查下一个候选。已受理或结果不明时停止本轮移交。通过 `onResult`、`onError` 跟进。遇到 `reconcile`，用 `readAttempt(operationId)` 核对原执行，保留预占和写入保护。断线、超时或重复事件都不能证明原执行已经停止。
+5. **校验回执。** 执行端返回与绑定一致的 `accepted` 回执。后续调用 `receipt(event)`，序号 `sequence` 从 1 递增，有缺口先补查。受理后仍需 `tool.result` 携带 `evidenceRef` 和未过期的 `activeUntil` 才能确认正在执行。只有 `stopped` 同时确认 `writerStopped` 和 `reconciled` 后才可释放写入保护。下一次接管同一操作使用更高代次和新的运行号。
+6. **回到原卡。** 执行回执写入执行记录。项目适配器核对事实后，再提交原卡新版本。调用 `await instance.settled()` 等待当前移交调用结束，业务验收仍需独立回执。停用时执行 `await instance.close()`。
+
+## 阻塞、原题和本人确认
+
+`planRecovery(input, now)` 用 `id`、`revision`、`questionId` 绑定回执。接入方核实原题没有发出过请求时显式传 `question: null`。缺少记录、版本不符、已过期或投递未知时先对账。在途只查原请求。已回答或已有有效结论时回项目岗复核授权、预算、设备和停写证据。
+
+普通问题先内部复核，再交技术顾问。只有同版两级复核依次确认仍未解决，且涉及物理操作、本人权限或关键范围时，才可建议询问本人。复核岗不可用时可转合格替补。失败不能充当有效复核。模块生成的重查间隔从 30 秒递增至最多 15 分钟。接入方负责持久记录尝试次数、复查时间和投递状态。
+
+`renderOwnerQuestion` 要求背景、原始诉求、当前进展、卡点、2 至 4 个选项及影响、推荐项与理由。超过 600 个字符会拒绝生成。`classifyMessage` 使用已验证的参与者、会话、原卡和结构化意图，忽略机器人回声及重复消息。忙时把已绑定内容归为补充。本人答复还要匹配开放原题、版本和选项。分类结果不授予执行权限。
+
+## 可选观测与数据边界
+
+- 可选来源提供 `subscribeState` 和 `getStateSummary` 时，插件订阅后读回摘要。解除接入后清除摘要。流程数与卡片执行数分开统计。
+- 远端观察需要已授权的设备清单、同一连接实例、会话和独立队列读数。接口异常或证据不全返回 `unknown`。一次空闲观测不能代替执行端原子查忙。
+- 公开材料只使用通用接口、合成用例和复现步骤。展示前剔除消息原文、凭据、身份标识、路径及私有链接。数据库留在受控主机，不用配置同步合并多个执行账本。
