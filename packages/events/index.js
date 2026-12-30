@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import { bindChecks } from '../loop/checks.js'
+import { bindJournal } from '../runtime/index.js'
 import { bindRegistry } from '../projects/registry.js'
 import { assessCard } from '../workflow/index.js'
 
@@ -61,7 +62,7 @@ function project(input) {
 }
 
 // The adapter authenticates the source before calling ingest.
-export function openInbox(path, company, rules) {
+export function openInbox(path, company, rules, clock) {
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
   const db = new DatabaseSync(path)
   db.exec(`
@@ -136,6 +137,48 @@ export function openInbox(path, company, rules) {
       throw error
     }
   }
+  // Local execution facts never mint an upstream version. Keep the original
+  // event digest for replays. Later source revisions take precedence.
+  function projectExecution(state, type, at) {
+    const row = current.get(state.cardId)
+    const card = row && JSON.parse(row.card)
+    const same = row && row.version === state.version && card.sessionId === state.sessionId &&
+      !company.paused && !card.paused && !terminal(card.status) && card.status !== 'review'
+    if (type === 'bound' && (!same || card.writerStopped !== true || card.authorized !== true ||
+        card.active || card.busy !== false || !['eligible','resume'].includes(assessCard(card, at).action)))
+      throw Error('Card changed before reservation')
+    if (!same) return
+    time(at)
+    const running = type === 'tool.result'
+    const stopped = type === 'stopped'
+    const pending = type === 'bound' || type === 'accepted'
+    card.writerStopped = stopped
+    card.active = running
+    if (!pending) {
+      card.status = running ? 'in_progress' : 'blocked'
+      card.blockedBy = running ? null : 'evidence'
+      card.busy = running
+      card.retryAt = null
+      card.hasNext = false
+      if (running) card.progress = true
+    }
+    if (running) card.executionUntil = state.activeUntil
+    else delete card.executionUntil
+    const decision = {
+      bound: '已为原会话预留资源，等待执行端签收',
+      accepted: '执行端已签收，等待本轮工具结果',
+      'tool.result': '原会话已返回本轮工具结果，等待后续回执',
+      unobserved: '原会话的执行状态待核，保留写入保护',
+      timeout: '签收或工具结果未在授权期内到达，核对原会话，保留写入保护',
+      expired: '工具结果已过期，核对原会话，保留写入保护',
+      stopped: '原执行已确认停写，核对交付物和下一步'
+    }[type]
+    const history = [{ type, at, decision }, ...JSON.parse(row.history)].slice(0,8)
+    registry.apply(card, row.version)
+    store.run(card.id, row.source, row.version, JSON.stringify(card), JSON.stringify(history))
+  }
+
+  const journal = clock && bindJournal(db, {check: registry.check, project: projectExecution, now: clock})
   const all = db.prepare('SELECT * FROM inbox_cards ORDER BY id')
   const elapsed = db.prepare(`SELECT * FROM inbox_cards
     WHERE json_extract(card, '$.retryAt') <= ?
@@ -147,7 +190,7 @@ export function openInbox(path, company, rules) {
     return { ...card, version: row.version, ...assessCard(card, now ?? events[0].at), events }
   }
   return {
-    ingest, checks, registry: registry?.snapshot,
+    ingest, checks, journal, registry: registry?.snapshot,
     snapshot: () => all.all().map(row => view(row)),
     due: now => elapsed.all(time(now)).map(row => view(row, now)),
     close() { checks?.close(); db.close() },

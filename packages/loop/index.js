@@ -49,11 +49,23 @@ function later(fn, delay) {
 // One wake-up for the whole installation. onChange is a read-only projection;
 // a candidate still needs authenticated acceptance and a single-writer grant.
 export function openLoop(path, { company, now = Date.now, schedule = later, devices = () => [],
-  budget, checks: rules, onChange = () => {}, onError = () => {} } = {}) {
-  const db = openInbox(path, company, rules)
+  budget, checks: rules, attachJournal, onChange = () => {}, onError = () => {} } = {}) {
+  const db = openInbox(path, company, rules, attachJournal && now)
+  const journal = db.journal
+  if (journal) attachJournal({
+    ...journal,
+    grant(binding) {
+      const result = journal.grant(binding)
+      if (result.status === 'bound') {
+        proofDue = journal.nextDeadline()
+        arm()
+      }
+      return result
+    }
+  })
   const checks = db.checks
   let cancel, generation = 0, closed = false, armed = Infinity
-  let depth = 0, dirty = false, deadlines = [], queued = false
+  let depth = 0, dirty = false, deadlines = [], queued = false, proofDue = Infinity
   const report = error => { try { onError(error) } catch { /* keep the next alarm */ } }
   function changed() {
     if (closed || queued) return
@@ -65,7 +77,7 @@ export function openLoop(path, { company, now = Date.now, schedule = later, devi
   }
   function arm() {
     if (closed) return
-    const next = Math.min(deadlines[0] ?? Infinity, checks?.next() ?? Infinity)
+    const next = Math.min(proofDue, deadlines[0] ?? Infinity, checks?.next() ?? Infinity)
     if (next === armed) return
     const tick = ++generation
     cancel?.()
@@ -82,8 +94,8 @@ export function openLoop(path, { company, now = Date.now, schedule = later, devi
       try {
         checks?.tick({now, arm, report, changed})
       } catch (error) { checks?.close(); report(error) }
-      if (deadlines[0] <= now()) {
-        try { reconcile('deadline') } catch (error) { report(error) }
+      if (proofDue <= now() || deadlines[0] <= now()) {
+        try { reconcile(proofDue <= now() ? 'receipt' : 'deadline') } catch (error) { report(error) }
       }
       arm()
     }, Math.max(0, next-now()))
@@ -91,9 +103,13 @@ export function openLoop(path, { company, now = Date.now, schedule = later, devi
   function reconcile(cause='facts') {
     if (closed) return
     const at = now()
+    // A late timer or snapshot can share a proof expiry with another card's retry.
+    if (cause === 'receipt' && deadlines[0] <= at) cause = 'deadline'
     try {
+      journal?.expire(at)
       const registry = db.registry?.()
       const originals = db.snapshot()
+      proofDue = journal?.nextDeadline() ?? Infinity
       checks?.sync(originals,registry,at)
       const rechecks = new Map()
       const cards = originals.map(card => withBudget(card, budget, at, rechecks))
@@ -109,6 +125,7 @@ export function openLoop(path, { company, now = Date.now, schedule = later, devi
       if (cards.length) onChange({ ...result, at, cards, registry, cause })
     } catch (error) {
       // Keep later deadlines even if an adapter fails before planning finishes.
+      if (proofDue <= at) proofDue = at+1000
       deadlines = [...deadlines.filter(t=>t>at),at+30000].sort((a,b)=>a-b)
       throw error
     } finally { arm() }
@@ -138,8 +155,19 @@ export function openLoop(path, { company, now = Date.now, schedule = later, devi
     checkState:()=>checks?.state() ?? [],
     settled:()=>checks?.settled() ?? Promise.resolve(),
     refresh: () => reconcile(),
-    snapshot: db.snapshot,
-    registry: db.registry,
+    snapshot() {
+      if (proofDue <= now()) reconcile('receipt')
+      return db.snapshot()
+    },
+    registry: db.registry && (() => {
+      if (proofDue <= now()) reconcile('receipt')
+      return db.registry()
+    }),
+    receipt(event) {
+      const outcome = journal.receive(event)
+      if (outcome.status === 'applied') reconcile('receipt')
+      return outcome
+    },
     close() {
       if (closed) return
       closed = true

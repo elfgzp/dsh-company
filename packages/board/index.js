@@ -47,9 +47,13 @@ function stamp(at) {
   return `<time datetime="${iso}">${iso.slice(0, 19).replace('T', ' ')} UTC</time>`
 }
 
-function stateOf(card) {
+function stateOf(card, now) {
   if (card.status === 'in_progress') {
-    return card.paused !== true && card.active === true && has(card.sessionId) ? 'running' : 'unverified'
+    if (card.paused === true || card.active !== true || !has(card.sessionId)) return 'unverified'
+    if (!Object.hasOwn(card,'executionUntil')) return 'running'
+    const until = card.executionUntil
+    return typeof card.sessionId === 'string' && count(now) && valid(now) &&
+      count(until) && valid(until) && until > now ? 'running' : 'unverified'
   }
   return ['pending','todo','blocked','review','done','canceled'].includes(card.status) ? card.status : 'unknown'
 }
@@ -148,9 +152,14 @@ function budgetBasis({coverage, at, tracked}, now) {
   </section>`
 }
 
+function executionNotice(snapshot) {
+  return snapshot.executionConnected === true ? '执行接口已接入，开工须逐单授权' : '业务派工未开启'
+}
+
 function budgetSummary(snapshot) {
-  if (snapshot.mode !== 'native' || snapshot.budgetHealth == null) return ''
-  const { at, tracked, assessed, quoted, sourceCount, windows, cooling, remote, nextCheckAt } = snapshot.budgetHealth
+  if (snapshot.mode !== 'native' || (snapshot.budgetHealth == null && snapshot.executionConnected !== true)) return ''
+  const health = snapshot.budgetHealth ?? {}
+  const { at, tracked, assessed, quoted, sourceCount, windows, cooling, remote, nextCheckAt } = health
   const now = snapshot.checkedAt ?? snapshot.at
   const known = recent(at,now) &&
     [tracked,assessed,quoted,sourceCount,windows,cooling,remote].every(count) &&
@@ -165,12 +174,12 @@ function budgetSummary(snapshot) {
         <span>有效读数 <strong>${windows}</strong></span><span>退避模型 <strong>${cooling}</strong></span>
         <span>远端设备 <strong>${remote}</strong></span></div>` : '请重新核对采集时间和统计数据'}
     </div>
-    <div><h3>派工许可 <span class="notice">业务派工未开启</span></h3>
+    <div><h3>派工许可 <span class="notice">${executionNotice(snapshot)}</span></h3>
       ${known ? `<div class="native-line"><span>需跟进 <strong>${tracked}</strong></span>
         <span>已核预算 <strong>${assessed}</strong></span><span>完整报价 <strong>${quoted}</strong></span></div>
         <div class="muted">${next}</div>` : '预算核对结果未知'}
     </div>
-    ${budgetBasis(snapshot.budgetHealth,now)}
+    ${budgetBasis(health,now)}
   </section>`
 }
 
@@ -288,7 +297,7 @@ function nativeSummary(snapshot, inbox) {
   const enabledText = enabled === '未知' ? '启用数未知' : '启用 ' + enabled + ' 条'
   return `<section class="native" aria-label="原生跟进概览">
     <div>
-      <div class="native-line"><b>${tracking} · 只读跟进</b><span class="notice">业务派工未开启</span></div>
+      <div class="native-line"><b>${tracking} · ${snapshot.executionConnected === true ? '逐单核验' : '只读跟进'}</b><span class="notice">${executionNotice(snapshot)}</span></div>
       <div class="native-line"><span>${flows}</span><span>流程等待 ${part(flowWaiting,flowCount)}</span>
         <span>缺报告 ${part(flowMissing,flowCount)}</span><strong>本人待确认 ${inbox}</strong></div>
     </div>
@@ -308,12 +317,13 @@ function latest(a,b) {
 
 export function renderBoard(snapshot = {}) {
   snapshot ??= {}
+  const checkedAt = snapshot.checkedAt ?? snapshot.at
   const projects = new Map()
   const items = list(snapshot.cards).map((card,index) => {
     const name = has(card.project) ? String(card.project) : ''
     if (!projects.has(name)) projects.set(name,projects.size)
     const priority = text(has(card.priorityLabel) ? card.priorityLabel : card.priority, '')
-    return {card, index, priority, checkedAt: snapshot.checkedAt ?? snapshot.at, project:projects.get(name), state:stateOf(card), events:list(card.events).sort(latest)}
+    return {card, index, priority, checkedAt, project:projects.get(name), state:stateOf(card,checkedAt), events:list(card.events).sort(latest)}
   })
   const events = items.flatMap(({card,index,events}) => events.map(event => ({card,index,event})))
     .sort((a,b) => latest(a.event,b.event))
