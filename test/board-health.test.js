@@ -86,3 +86,17 @@ test('an unplugged budget authority is distinct from an exhausted account',()=>{
    assert.doesNotMatch(read(patch),/未收到预算岗的核价凭据/)
  }
 })
+
+test('remote roster counts and scanned directories have different meanings from queue and budget',()=>{
+ const read=patch=>summary({...native,handover:{...handover,reason:'complete',rosterKnown:true,
+   remotePeers:5,onlinePeers:4,scannedPeers:2,...patch}})
+ assert.match(read({}),/远端名册 5 · 在线 4 · 可核目录 2 · 已扫描 2/)
+ assert.match(read({reason:'scanIncomplete',complete:false,scannedPeers:1}),/已扫描 1.*目录核对未完成/)
+ assert.match(read({reason:'noEligible',complete:false,onlinePeers:0,peers:0,scannedPeers:0}),/在线 0.*没有可核目录的远端/)
+ assert.match(read({reason:'devicesFailed',complete:false,rosterKnown:false}),/设备列表读取失败，在线数量待核/)
+ for(const patch of [{onlinePeers:6},{scannedPeers:3},{reason:'rosterChanged',complete:false},
+    {rosterKnown:false},{reason:'private-value'},{at:native.checkedAt-300000}]) {
+   const report=read(patch)
+   assert.doesNotMatch(report,/远端名册 \d|已扫描 \d|private-value|目录匹配 5/)
+ }
+})

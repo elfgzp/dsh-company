@@ -274,7 +274,15 @@ function handoverSummary({ handover, checkedAt, at }) {
   if (handover == null) return ''
   const { complete, peers, pages, listed, candidates, matched, absent, shared, checked } = handover
   const fresh = recent(handover.at, checkedAt ?? at)
-  const known = fresh && complete === true &&
+  const { reason, rosterKnown, remotePeers, onlinePeers, scannedPeers } = handover
+  const legacy = [reason,rosterKnown,remotePeers,onlinePeers,scannedPeers].every(v => v === undefined)
+  const roster = fresh && rosterKnown === true &&
+    [remotePeers,onlinePeers,peers,scannedPeers].every(count) &&
+    remotePeers >= onlinePeers && onlinePeers >= peers && peers >= scannedPeers &&
+    (complete === true && reason === 'complete' && scannedPeers === peers ||
+      complete === false && (reason === 'scanIncomplete' || reason === 'noEligible' && peers === 0))
+  const devices = roster ? `<span>远端名册 ${remotePeers} · 在线 ${onlinePeers} · 可核目录 ${peers} · 已扫描 ${scannedPeers}</span>` : ''
+  const known = fresh && (legacy || roster) && complete === true &&
     [peers,pages,listed,candidates,matched,absent,shared,checked].every(count) &&
     matched+absent+shared === candidates && checked <= matched && matched <= listed &&
     (!candidates || (peers > 0 && pages > 0))
@@ -287,11 +295,19 @@ function handoverSummary({ handover, checkedAt, at }) {
     <span>支持队列核对 ${matchPeers} · 仅支持目录 ${listOnlyPeers}</span>
     <span>未加载 ${cold} · 未登记 ${unregistered} · 队列未知 ${unknown}</span>
     ${absent ? '<span class="notice">目录未命中不代表会话不存在，需核对原设备的工作区登记和归档状态</span>' : ''}`
-  const note = !fresh ? '请重新核对采集时间' : complete !== true ? '目录核对未完成' : '统计待复核'
+  const notes = new Map([
+    ['devicesFailed','设备列表读取失败，在线数量待核'], ['rosterRejected','设备列表校验失败，在线数量待核'],
+    ['rosterChanged','设备列表已变化，等待重查'], ['readerUnavailable','等待跨机只读连接'],
+    ['noCandidates','本轮没有待核对的会话'], ['localOnly','本轮只核对本机'],
+    ['sourceUnavailable','原会话索引待核']
+  ])
+  const note = !fresh ? '请重新核对采集时间' : roster && reason === 'noEligible' ?
+    '没有可核目录的远端' : notes.get(reason) ?? (complete !== true ? '目录核对未完成' : '统计待复核')
   return `<section class="handover native-line" aria-label="会话核对">
     <b>目录匹配 ${ratio(matched,candidates)}</b><b>队列可核 ${ratio(checked,matched)}</b>
+    ${devices}
     ${known ? `<span>未找到 ${absent} · 重复关联 ${shared}</span>
-      <span class="scan">${peers} 台设备 · ${pages} 页 · ${listed} 条记录</span>${stamp(handover.at)}${coverage}`
+      <span class="scan">${legacy ? peers+' 台设备 · ' : ''}${pages} 页 · ${listed} 条记录</span>${stamp(handover.at)}${coverage}`
       : `<span class="notice">${note}</span>`}
   </section>`
 }
