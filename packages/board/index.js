@@ -108,6 +108,17 @@ function details({card,state,events,index,checkedAt,priority}) {
   </article>`
 }
 
+function budgetBasis({coverage, at, tracked}, now) {
+  if (coverage == null) return ''
+  const {missingRole, missingScope, missingQuote, ready} = coverage
+  const known = recent(at, now) && [missingRole,missingScope,missingQuote,ready,coverage.tracked].every(count) &&
+    coverage.tracked === tracked && missingRole + missingScope + missingQuote + ready === tracked
+  return `<section class="basis native-line"><h3>预算依据</h3>
+    ${known ? `<span>缺岗位 <strong>${missingRole}</strong></span><span>缺授权范围 <strong>${missingScope}</strong></span>
+      <span>缺报价 <strong>${missingQuote}</strong></span><span>依据齐全 <strong>${ready}</strong></span>` : '未知'}
+  </section>`
+}
+
 function budgetSummary(snapshot) {
   if (snapshot.mode !== 'native' || snapshot.budgetHealth == null) return ''
   const { at, tracked, assessed, quoted, sourceCount, windows, cooling, remote, nextCheckAt } = snapshot.budgetHealth
@@ -130,7 +141,51 @@ function budgetSummary(snapshot) {
         <span>已核预算 <strong>${assessed}</strong></span><span>完整报价 <strong>${quoted}</strong></span></div>
         <div class="muted">${next}</div>` : '预算核对结果未知'}
     </div>
+    ${budgetBasis(snapshot.budgetHealth,now)}
   </section>`
+}
+
+function modelCatalog({ at, checkedAt, budgetHealth, mode }) {
+  const catalog = budgetHealth?.catalog
+  if (mode !== 'native' || catalog == null) return ''
+  const now = checkedAt ?? at
+  const unknown = '<section class="catalog panel"><h3>模型目录 未知</h3><p class="muted">未取得有效的目录快照</p></section>'
+  if (!recent(catalog.at,now) || !Array.isArray(catalog.sources) || !count(catalog.failed)) return unknown
+  const named = row => typeof row?.id === 'string' && row.id.trim() !== ''
+  const sources = new Map()
+  for (const row of catalog.sources) {
+    if (!named(row) || !Array.isArray(row.models)) return unknown
+    const key = row.id.trim()
+    if (!sources.has(key)) sources.set(key,{ label:row.label, models:new Map() })
+    const {models} = sources.get(key)
+    for (const model of row.models) {
+      if (!named(model)) return unknown
+      const id = model.id.trim()
+      const prior = models.get(id)
+      const {multiplier, retryAt} = model
+      // Only consistent rates may be displayed. A shorter delay cannot release a cooldown.
+      models.set(id,{
+        multiplier: Number.isFinite(multiplier) && multiplier >= 0 && (!prior || prior.multiplier === multiplier)
+          ? multiplier : null,
+        retryAt: Math.max(prior?.retryAt ?? 0, count(retryAt) && valid(retryAt) ? retryAt : 0)
+      })
+    }
+  }
+  let total = 0
+  const rows = Array.from(sources.values(), ({label,models}) => {
+    total += models.size
+    const items = Array.from(models, ([id, {multiplier,retryAt}]) =>
+      `<li><span>${text(id)}</span><span>${multiplier == null ? '倍率未知' : multiplier+'×'}</span>
+        ${retryAt > now ? `<span class="cooldown">冷却至 ${stamp(retryAt)}</span>` : ''}</li>`)
+    return `<details><summary>${text(label,'来源未命名')} <span class="muted">${models.size} 个模型</span></summary>
+      <ul>${items.join('')}</ul></details>`
+  })
+  const totals = !sources.size && catalog.failed ? '未知' : sources.size+' 个来源 · '+total+' 个模型条目'
+  return `<details class="catalog panel"><summary>模型目录 <span class="muted">${totals}</span>
+    ${catalog.failed ? `<span class="cooldown">${catalog.failed} 个来源采集失败</span>` : ''}</summary>
+    <p class="muted">仅作目录，派工前还需核实额度、授权和设备。采集于 ${stamp(catalog.at)}</p>
+    ${rows.join('')}
+  </details>`
 }
 
 function resourcePanels(snapshot) {
@@ -165,6 +220,7 @@ function resourcePanels(snapshot) {
     `<article><h3>${text(windows[0].label ?? windows[0].id, '未提供额度池名称')}</h3>${windows.map(windowRow).join('')}</article>`)
   return `<section id="resources" class="grid" hidden>
     ${budgetSummary(snapshot)}
+    ${modelCatalog(snapshot)}
     <section class="panel"><h2 class="resource-title">${icon('device')} 设备 <span>${devices.length}</span></h2>
       ${deviceRows.join('') || '<p class="empty">暂无设备记录</p>'}</section>
     <section class="panel"><h2 class="resource-title">${icon('resources')} 额度池 <span>${pools.size}</span></h2>
@@ -478,6 +534,20 @@ li .note,.decision{margin-top:5px;color:var(--muted)}
 .health time,.health .notice{color:var(--muted);font-weight:400}
 .health strong{color:var(--mint);font-size:16px}
 .health .muted{margin-top:4px}
+.basis{grid-column:1/-1;border-top:1px solid var(--line);padding-top:9px}
+.health .basis h3{margin:0}
+.catalog{grid-column:1/-1;padding:0 clamp(14px,3vw,20px)}
+.catalog h3{padding-top:12px;font-size:15px}
+.catalog summary{cursor:pointer;font-weight:600;padding:12px 0;font-size:15px}
+.catalog summary::marker{color:var(--mint)}
+.catalog summary span{font-weight:400;margin-left:6px}
+.catalog p{padding-bottom:12px}
+.catalog details{border-top:1px solid var(--line)}
+.catalog ul{list-style:none;padding:0;margin:0 0 10px}
+.catalog li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,30%);gap:4px 12px;padding:7px 10px}
+.catalog li:nth-child(odd){background:var(--wash);border-radius:7px}
+.catalog li span:nth-child(2){text-align:right}
+.catalog .cooldown{grid-column:1/-1;color:#96521b;font-size:13px}
 .resource-title{padding:18px 21px}
 .resource-title svg{color:var(--mint)}
 #resources article{border-top:1px solid var(--line)}
