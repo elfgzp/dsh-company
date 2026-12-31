@@ -656,3 +656,232 @@ test('host policy changes never rewrite an enrolled session or make a writable s
  f.stop()
  assert.equal(current(),null)
 })
+
+async function memberHost(t,mode='read-only'){
+ const f=fixture(t)
+ const {host,device,registry}=f
+ const {project,role}=f.request.positions[0]
+ const workspaceId='dedicated'
+ const spec={project,role,workspaceId,allowCreate:true}
+ const {release,deviceId}=device
+ const input={project,role,deviceId,release,id:'work',version:1}
+ const row={project,id:input.id,version:input.version,priority:1,status:'todo',reviewRole:'Lead',role:null,needsOwner:false}
+ const space={id:workspaceId,sessionIds:[]}
+ const save=(bindings=[spec])=>writeFileSync(f.file,JSON.stringify({schema:1,deviceId,release,bindings}),{mode:0o600})
+ save()
+ f.spaces.push(space)
+ registry.list=()=>f.spaces
+ registry.archivedSessionIds=[]
+ const agents=host.agents=new Map(),calls=[]
+ const controller=new AbortController(),options={signal:controller.signal,current:()=>true}
+ host.companyResources.demand=()=>({release,rows:[row]})
+ host.reflect.provide=(_,service)=>{f.service=service;return ()=>{}}
+ host.permissionPresets={defaultPreset:'workspace-write',current:s=>s.preset,
+   resolve:preset=>({sandbox:preset,approval:'ask'}),set(s,preset){calls.push('set');s.preset=preset}}
+ host.sessionController={
+   async create({sessionId,workspaceId:id}){
+     calls.push('create')
+     assert.equal(id,workspaceId)
+     await f.beforeCreate?.()
+     agents.set(sessionId,{id:sessionId,session:{id:sessionId,preset:'workspace-write'},status:'idle',inbox:{nextTurn:[],nextStep:[]}})
+     space.sessionIds.push(sessionId)
+     return {sessionId}
+   },
+   async rename({title}){calls.push('rename');await f.beforeRename?.();return {title}},
+   async state({sessionId}){
+     await f.beforeState?.()
+     return {sessionId,active:true,running:false,queue:[],pendingInput:[],cursor:0,...f.state}
+   },
+   prompt(){calls.push('prompt')},resolveAgent(){calls.push('resume')},activate(){calls.push('activate')}
+ }
+ f.start({permissionPolicy:[{project,role,mode}]})
+ await f.service.refresh({passive:true})
+ const ensure=(request=input,opts=options)=>f.service.ensureMemberSeat(request,opts)
+ const read=()=>f.service.memberSeat(project,role)
+ return Object.assign(f,{ensure,read,input,options,controller,space,spec,save,row,calls,agents})
+}
+
+test('a current member request creates exactly one blank enrolled seat, including across a restart',async t=>{
+ const f=await memberHost(t)
+ assert.equal(await f.read(),null)
+ assert.deepEqual(f.calls,[])
+ const [seat,duplicate]=await Promise.all([f.ensure(),f.ensure()])
+ const {project,role,workspaceId}=f.spec
+ assert.deepEqual(seat,{project,role,workspaceId,deviceId:'local',sessionId:f.space.sessionIds[0]})
+ assert.equal(duplicate,null)
+ assert.deepEqual(f.calls,['create','set','rename'])
+ assert.deepEqual(await f.read(),seat)
+ assert.deepEqual(await f.ensure(),seat)
+ assert.deepEqual(f.service.candidates(),[])
+ const prior=f.service
+ f.stop()
+ f.start()
+ await f.service.refresh({passive:true})
+ assert.equal(await prior.ensureMemberSeat(f.input,f.options),null)
+ assert.deepEqual(await f.ensure(),seat)
+ f.state={pendingInput:['approval']}
+ assert.equal(await f.ensure(),null)
+ f.state={queue:['one']}
+ assert.equal(await f.ensure(),null)
+ f.state={running:true}
+ assert.equal(await f.ensure(),null)
+ assert.deepEqual(f.calls,['create','set','rename'])
+})
+
+test('only this allocation may identify itself once the completed slot is visible',async t=>{
+ const f=await memberHost(t),seen=[]
+ const db=new DatabaseSync(join(f.dir,'slots.sqlite'),{readOnly:true})
+ t.after(()=>db.close())
+ f.options.current=bound=>{
+   const row=db.prepare('SELECT session,ready FROM slots').get()
+   if(!row?.ready)return bound===undefined
+   seen.push(bound)
+   return bound?.sessionId===row.session&&bound.workspaceId===f.space.id
+ }
+ const seat=await f.ensure()
+ assert.ok(seat)
+ assert.ok(seen.length>0)
+ for(const bound of seen)assert.deepEqual(bound,{workspaceId:f.space.id,sessionId:seat.sessionId})
+ f.options.current=bound=>{seen.push(bound);return bound===undefined}
+ assert.deepEqual(await f.ensure(),seat)
+ assert.equal(seen.at(-1),undefined)
+ assert.deepEqual(f.calls,['create','set','rename'])
+})
+
+test('a revoked or replaced slot after publication cannot be returned or created twice',async t=>{
+ for(const revoke of ['abort','rebind']){
+   const f=await memberHost(t)
+   let published=false
+   f.options.current=bound=>{
+     if(!bound)return true
+     published=true
+     if(revoke==='abort')f.controller.abort()
+     return revoke!=='rebind'
+   }
+   assert.equal(await f.ensure(),null)
+   assert.equal(published,true)
+   assert.deepEqual(f.calls,['create','set','rename'])
+   f.stop()
+ }
+})
+
+test('member creation requires exact live demand, identity, capacity, opt-in and an exclusive workspace',async t=>{
+ const f=await memberHost(t), {ensure,spec,device,host,input,options,row,save}=f
+ for(const request of [null,{role:input.role},...[
+     {project:'other'},{id:'absent'},{version:2},{role:'other'},{deviceId:'other'},{release:'f'.repeat(64)},
+     {sessionId:'supplied'},{workspaceId:'supplied'},{allowCreate:true}].map(x=>({...input,...x}))])
+   assert.equal(await ensure(request),null)
+ for(const bad of [null,{}, {current:()=>true},{signal:options.signal},{...options,current:()=>1},
+   {...options,current:()=>{throw Error()}},{...options,signal:AbortSignal.abort()}])assert.equal(await ensure(input,bad),null)
+ for(const value of [undefined,false,1,null]){
+   device.canCreate=value
+   assert.equal(await ensure(),null)
+ }
+ device.canCreate=true
+ device.carry={}
+ assert.equal(await ensure(),null)
+ delete device.carry
+ const demand=host.companyResources.demand
+ for(const rows of [[],[row,row],[{...row,status:'review'}],[{...row,reviewRole:null}],
+   [{...row,occupied:true}],[{...row,sessionId:'already-assigned'}],[{...row,priority:null}],
+   [{...row,authorized:true}],[{...row,writerStopped:false}],[{...row,retryAt:Date.now()+60000}],
+   [{...row,busy:true}],[{...row,needsOwner:true}],[{...row,handoffVersion:2}],
+   [row,{...row,id:'alternate',reviewRole:spec.role}],[row,{...row,id:'alternate',role:spec.role}]]){
+   host.companyResources.demand=()=>({release:device.release,rows})
+   assert.equal(await ensure(),null)
+ }
+ host.companyResources.demand=demand
+ for(const roster of [[],[spec,spec],[spec,{...spec,role:'other'}],[{...spec,allowCreate:false}],
+   [{...spec,allowCreate:undefined}],[{...spec,sessionId:'existing'}],[{...spec,scope:'unknown'}]]){
+   save(roster)
+   assert.equal(await ensure(),null)
+ }
+ save()
+ f.space.sessionIds.push('unregistered')
+ assert.equal(await ensure(),null)
+ f.space.sessionIds=[]
+ f.registry.archivedSessionIds=null
+ assert.equal(await ensure(),null)
+ assert.deepEqual(f.calls,[])
+})
+
+test('a member inherits only the configured host preset and cannot become a read-only candidate',async t=>{
+ const f=await memberHost(t,'inherit')
+ assert.equal(await f.ensure(),null)
+ assert.equal(await f.read(),null)
+ assert.equal(await f.ensure(),null)
+ assert.deepEqual(f.calls,['create','rename'])
+ assert.deepEqual(f.service.candidates(),[])
+ assert.equal(f.service.permission(f.spec.project,f.spec.role).preset,'workspace-write')
+})
+
+test('a cancelled or replaced member request cannot complete setup or allocate a replacement',async t=>{
+ for(const revoke of [f=>{f.device.canCreate=false},f=>{f.row.busy=true},
+   f=>{f.host.companyResources={...f.host.companyResources}},f=>{f.host.sessionController={...f.host.sessionController}},
+   f=>{f.allowed=false},f=>{f.controller.abort()},f=>{f.save([])},f=>{f.space.sessionIds.push('other')}]){
+   const f=await memberHost(t)
+   f.options.current=()=>f.allowed!==false
+   f.beforeCreate=()=>revoke(f)
+   assert.equal(await f.ensure(),null)
+   f.device.canCreate=true
+   f.row.busy=false
+   f.allowed=true
+   f.save()
+   f.stop()
+   f.start()
+   await f.service.refresh({passive:true})
+   assert.equal(await f.ensure(f.input,{signal:new AbortController().signal,current:()=>true}),null)
+   assert.deepEqual(f.calls,['create'])
+   f.stop()
+ }
+})
+
+test('cancellation while the controller is pending returns promptly and discards its late reply',async t=>{
+ const f=await memberHost(t)
+ let release
+ f.beforeCreate=()=>new Promise(ok=>{release=ok;queueMicrotask(()=>f.controller.abort())})
+ try{
+   assert.equal(await Promise.race([f.ensure(),sleep(200,'timeout',{ref:false})]),null)
+   assert.equal(await f.ensure(f.input,{signal:new AbortController().signal,current:()=>true}),null)
+ }finally{release?.()}
+ await sleep(5)
+ assert.deepEqual(f.calls,['create'])
+ assert.equal(await f.read(),null)
+})
+
+test('member checks recognize Cordis service wrappers but never an exchanged underlying service',async t=>{
+ const f=await memberHost(t)
+ const key=Symbol.for('cordis.original')
+ const target=f.host.permissionPresets
+ f.stop()
+ let active=target
+ Object.defineProperty(f.host,'permissionPresets',{get:()=>new Proxy(active,{
+   get:(service,name)=>name===key?service:service[name]
+ })})
+ f.start()
+ await f.service.refresh({passive:true})
+ assert.ok(await f.ensure())
+ assert.deepEqual(f.calls,['create','set','rename'])
+ active={...target}
+ assert.equal(await f.ensure(),null)
+})
+
+test('member preparation will not allocate against an outstanding host allocation',async t=>{
+ const f=await memberHost(t)
+ const db=new DatabaseSync(join(f.dir,'slots.sqlite'))
+ try{db.prepare('INSERT INTO slots VALUES(?,?,0)').run(digest('other'), 'pending')}
+ finally{db.close()}
+ assert.equal(await f.ensure(),null)
+ assert.deepEqual(f.calls,[])
+})
+
+test('a stale grant during controller checks or naming leaves no usable binding',async t=>{
+ for(const key of ['beforeState','beforeRename']){
+   const f=await memberHost(t)
+   f[key]=()=>{f.row.version++}
+   assert.equal(await f.ensure(),null)
+   assert.equal(await f.read(),null)
+   assert.deepEqual(f.calls,key==='beforeState'?['create']:['create','set','rename'])
+   f.stop()
+ }
+})

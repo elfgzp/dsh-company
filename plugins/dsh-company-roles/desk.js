@@ -44,7 +44,7 @@ function group({release,rows},bindings){
 }
 export function openDesk({resources,slots,deviceId,bindings}){
   if(!text(deviceId))throw Error('Invalid device')
-  let pending,closed=false,invalid=false,last='',report=[],ready=[],approvals=[]
+  let pending,allocating=false,closed=false,invalid=false,last='',report=[],ready=[],approvals=[]
   let timer,interactionTimer,rescan=false,published
   let observed=new Set()
   const waiting=new Map(),reviewed=new Set()
@@ -221,6 +221,49 @@ export function openDesk({resources,slots,deviceId,bindings}){
       return {project,role,deviceId,workspaceId,sessionId:slot.sessionId}
     }catch{return null}
   }
+  // Only the trusted workflow knows the current action and its local grant.
+  // Keep provisioning separate from passive reads, offers and verification.
+  async function ensureMemberSeat(request,options){
+    if(allocating||closed||slots.carried||!request)return null
+    allocating=true
+    try{
+      const {id,version,release,project,role}=request
+      const {signal,current:authorized}=options??{}
+      if(!exact(request,{id,version,release,project,role,deviceId})||
+        ![id,project,role].every(text)||!Number.isSafeInteger(version)||version<=0||
+        !(signal instanceof AbortSignal)||typeof authorized!=='function')return null
+      const matches=row=>row.project===project&&row.role===role
+      function readMember(committed){
+        if(closed||invalid||signal.aborted||authorized(committed)!==true)return null
+        const host=resources.roleDevice()
+        if(host?.deviceId!==deviceId||host.release!==release||host.canCreate!==true||'carry' in host)return null
+        const roster=bindings(),demand=resources.demand(),seats=roster.filter(matches)
+        const spec=seats[0]
+        if(seats.length!==1||spec.allowCreate!==true||'sessionId' in spec||!text(spec.workspaceId)||
+          roster.some(s=>s!==spec&&s.workspaceId===spec.workspaceId)||demand.release!==release)return null
+        // Validate the whole demand set, including the uniqueness of the item.
+        if(!group(demand,roster).some(g=>g.items.some(r=>r.id===id)))return null
+        const row=demand.rows.find(r=>r.id===id)
+        if(row.project!==project||row.version!==version||row.status!=='todo'||row.needsOwner!==false||
+          row.role!=null||row.sessionId!=null||row.handoffVersion!==undefined||
+          ['active','paused','busy','occupied','authorized','reviewOnly','continuation'].some(k=>k in row&&row[k]!==false)||
+          'writerStopped' in row&&row.writerStopped!==true||
+          row.retryAt!=null&&(!Number.isSafeInteger(row.retryAt)||row.retryAt>Date.now())||
+          demand.rows.some(r=>r.project===project&&(r.reviewRole===role||r.role===role))||
+          [...ready,...approvals].some(matches)||closed||invalid||signal.aborted)return null
+        return structuredClone({spec,row})
+      }
+      const before=readMember()
+      if(!before)return null
+      const current=committed=>same(before,readMember(committed))
+      const slot=await slots.resolve(before.spec,{member:{signal,current}})
+      if(!readOnlyIdle(slot)||!text(slot.sessionId))return null
+      const committed=slot.created?{workspaceId:before.spec.workspaceId,sessionId:slot.sessionId}:undefined
+      if(!current(committed))return null
+      return {project,role,deviceId,workspaceId:before.spec.workspaceId,sessionId:slot.sessionId}
+    }catch{return null}
+    finally{allocating=false}
+  }
   async function verify(input){
     try{
       const pick=ready.find(item=>exact(input,item))
@@ -242,7 +285,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
   }
   const off=resources.onUpdate(changed)
   return Object.freeze({
-    version:1,refresh,changed,interaction,defer,memberSeat,
+    version:1,refresh,changed,interaction,defer,memberSeat,ensureMemberSeat,
     // A signed proposal can only point at a unique seat carried by this
     // installation. Registration says nothing about idleness or authority.
     registered(input){

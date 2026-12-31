@@ -108,19 +108,22 @@ export function placement(ctx, workspaceId, sessionId) {
       members[0].sessionIds.filter(id => id === sessionId).length !== 1) return 'conflict'
 }
 
-export async function bounded(fn, ms) {
+export async function bounded(fn, ms, parent) {
   const abort = new AbortController()
-  let timer
+  check(!parent?.aborted)
+  let timer, cancel
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => { abort.abort(); reject(Error('Session response unavailable')) }, ms)
+    cancel = () => { abort.abort(); reject(Error('Session response unavailable')) }
+    timer = setTimeout(cancel, ms)
+    parent?.addEventListener('abort', cancel, {once:true})
   })
   try { return await Promise.race([fn(abort.signal), timeout]) }
-  finally { clearTimeout(timer) }
+  finally { clearTimeout(timer); parent?.removeEventListener('abort', cancel) }
 }
 
 // Read both the live inbox and the controller. No implicit activation, queue
 // mutation or model request. An idle sample is not permission to dispatch.
-async function inspect(ctx, spec, id, current, { preparing = false, inherit = false } = {}) {
+async function inspect(ctx, spec, id, current, { preparing = false, inherit = false, signal } = {}) {
   const agent = ctx.agents.get(id), session = agent?.session
   let permission
   // A host can be idle without satisfying the business receiver's read-only
@@ -154,7 +157,7 @@ async function inspect(ctx, spec, id, current, { preparing = false, inherit = fa
   // A tool awaiting a human decision still has a running agent. Only the
   // controller can distinguish that wait from ordinary work or a question.
   if (initial && (preparing || initial !== 'busy')) return { state:initial }
-  const state = await bounded(signal => ctx.sessionController.state({ sessionId: id }, signal), 2000)
+  const state = await bounded(child => ctx.sessionController.state({ sessionId: id }, child), 2000, signal)
   const changed = local()
   if (changed && changed !== 'busy') return { state:changed }
   if (state?.sessionId !== undefined && state.sessionId !== id) return { state:'conflict' }
@@ -173,6 +176,10 @@ async function inspect(ctx, spec, id, current, { preparing = false, inherit = fa
 
 export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
   check(text(deviceId))
+  // Cordis may issue a fresh context proxy on every service read.
+  const original = service => service?.[Symbol.for('cordis.original')] ?? service
+  const services = ['companyResources','workspaceRegistry','sessionController','permissionPresets','agents']
+    .map(key => [key, original(ctx[key])])
   const policy = creationPolicy(permissionPolicy)
   const modeFor = ({project,role}) => policy.find(p => p.project === project && p.role === role)?.mode ?? 'read-only'
   const slotKey = ({project,role,workspaceId}) =>
@@ -183,6 +190,8 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
     const read = db.prepare('SELECT session,ready FROM slots WHERE slot=?')
     const registered = db.prepare('SELECT 1 FROM slots WHERE session=? AND ready=1')
     const claim = db.prepare('INSERT INTO slots(slot,session,ready) VALUES(?,?,?) ON CONFLICT DO NOTHING')
+    const claimMember = db.prepare(`INSERT INTO slots(slot,session,ready)
+      SELECT ?,?,0 WHERE NOT EXISTS(SELECT 1 FROM slots WHERE ready=0) ON CONFLICT DO NOTHING`)
     const complete = db.prepare('UPDATE slots SET ready=1 WHERE slot=? AND session=? AND ready=0')
     function tracks(id) {
       try {
@@ -217,9 +226,26 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
         const spec = { ...input }
         const { project, role, workspaceId, sessionId } = spec
         const key = slotKey(spec), inherit = modeFor(spec) === 'inherit'
-        const current = () => { check(!closed); guard() }
-        current()
+        const member = options?.member, signal = member?.signal
+        let committed
+        // The workflow cannot choose a session or share a member workspace.
+        // A late reply after cancellation must leave the reservation unready.
+        const current = () => {
+          check(!closed)
+          guard()
+          if (!member) return
+          check(!sessionId && spec.allowCreate === true && !signal.aborted && member.current(committed) === true &&
+            !closed && !signal.aborted && services.every(([key, value]) => original(ctx[key]) === value))
+          const spaces = ctx.workspaceRegistry.list().filter(w => w.id === workspaceId)
+          const ids = spaces[0]?.sessionIds
+          check(spaces.length === 1 && Array.isArray(ids) &&
+            (id ? ids.length === 1 && ids[0] === id : ids.length === 0))
+        }
+        check(!closed)
+        guard()
         let row = read.get(key)
+        id = row?.session
+        if (member) current()
         if (!row) {
           if (options?.passive || (!sessionId && spec.allowCreate !== true)) return result('unbound')
           id = sessionId
@@ -237,11 +263,11 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
           }
           // Commit before the first await. A competing process can observe the
           // reservation but cannot issue a second create, even after a crash.
-          const won = claim.run(key, id, sessionId ? 1 : 0).changes === 1
+          const won = (member ? claimMember.run(key, id) : claim.run(key, id, sessionId ? 1 : 0)).changes === 1
           row = read.get(key)
           if (!row) return result('conflict')
           if (won && !sessionId) {
-            const reply = await bounded(() => ctx.sessionController.create({ workspaceId, sessionId: id }), 15000)
+            const reply = await bounded(() => ctx.sessionController.create({ workspaceId, sessionId: id }), 15000, signal)
             if (reply?.sessionId !== id) return result('uncertain')
             created = true
             current()
@@ -259,7 +285,7 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
             }
             const initial = ctx.permissionPresets.current(session), seq = session.seq
             if (defaultPreset !== undefined && initial !== defaultPreset) return result('uncertain')
-            if ((await inspect(ctx, spec, id, current, {preparing:true})).state !== 'idle') return result('uncertain')
+            if ((await inspect(ctx, spec, id, current, {preparing:true,signal})).state !== 'idle') return result('uncertain')
             if (!blank() || seq !== session.seq || !text(initial) ||
                 ctx.permissionPresets.current(session) !== initial) return result('uncertain')
             // DSH pins its default during agent/created. Inheritance never
@@ -267,7 +293,7 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
             if (!inherit) {
               const presets = ctx.permissionPresets
               check(presets.resolve('read-only')?.sandbox === 'read-only')
-              await bounded(() => presets.set(session, 'read-only'), 5000)
+              await bounded(() => presets.set(session, 'read-only'), 5000, signal)
             }
             const confirmed = () => {
               if (!blank()) return false
@@ -278,17 +304,21 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
             }
             if (!confirmed()) return result('uncertain')
             const title = spec.title ?? project + ' · ' + role
-            const named = await bounded(() => ctx.sessionController.rename({ sessionId: id, title }), 5000)
+            const named = await bounded(() => ctx.sessionController.rename({ sessionId: id, title }), 5000, signal)
             if (!text(named?.title) || !confirmed())
               return result('uncertain')
             check(complete.run(key, id).changes === 1)
             row = read.get(key)
+            check(row?.ready === 1 && row.session === id)
+            // Only our own successful reservation can now appear in the
+            // navigation registry. Existing or unready slots never get this.
+            if (member) committed = Object.freeze({ workspaceId, sessionId: id })
           }
         }
         id = row.session
         if (sessionId && sessionId !== id) return result('conflict')
         if (row.ready !== 1) return result('uncertain')
-        const sample = await inspect(ctx, spec, id, current, {inherit})
+        const sample = await inspect(ctx, spec, id, current, {inherit,signal})
         // A roster without a pinned session relies on this row. The database
         // may have been updated in place while the controller was reading.
         const latest = read.get(key)

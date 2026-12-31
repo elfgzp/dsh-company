@@ -387,6 +387,7 @@ export function apply(ctx,config={}){
       verifyApproval:async input=>await desk?.verifyApproval(input)??false,
       registered:input=>carrying&&desk?.registered(input)===true,
       memberSeat:async(project,role)=>await desk?.memberSeat(project,role)??null,
+      ensureMemberSeat:(request,options)=>desk?.ensureMemberSeat(request,options)??Promise.resolve(null),
       verify:async input=>await desk?.verify(input)??false,
       defer:(offer,retryAt,rotate)=>desk?.defer(offer,retryAt,rotate)??false,
       refresh:async options=>await ready()?.refresh(options)??false,
