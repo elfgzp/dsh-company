@@ -87,3 +87,5 @@ dsh plugin --profile trial add "link:$PWD"
 | 可选观测 | `observeFlows` 读取流程摘要，`inspectHopper` 查询已授权远端会话和队列状态。缺少接口时基础看板仍可独立使用 |
 
 参见[接入和恢复约定](docs/architecture.md)及[测试记录](docs/validation.md)。本仓库采用 [MIT](LICENSE) 许可。
+
+[个人岗位任务与现有流程](docs/position-tasks.md)说明可选筛选服务的接入范围。

@@ -220,9 +220,9 @@ function positionSteps(snapshot, cards) {
   } catch { return new Map() }
 }
 
-function taskRow({card, state, index, project, priority, review, position, follow}) {
+function taskRow({card, state, index, project, priority, review, position, follow, assignment}) {
   const role = review?.pending ? '待签收 · '+review.role : text(card.role,review ? '跟进 · '+review.role : '岗位未知')
-  return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
+  return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"${assignment == null ? '' : ' data-assignment="'+assignment+'"'}
     ${position == null ? '' : 'data-post="'+position+'" '}data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
     <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${role}</span>
@@ -502,7 +502,31 @@ function latest(a,b) {
   return valid(b.at) ? b.at - a.at : -1
 }
 
-export function renderBoard(snapshot = {}) {
+function personalFilter(items, tasks) {
+  if (!tasks) return ''
+  try {
+    const keys = items.map(({card:{project,role,owner}}) => ({project,role,
+      owner: typeof owner === 'string' && owner.trim() === owner && owner ? owner : null}))
+    const groups = tasks.groups(structuredClone(keys))
+    const index = new Map()
+    const options = groups.map((rows,id) => {
+      const first = keys[rows[0]]
+      if (!Array.isArray(rows) || !first || !has(first.project) || !has(first.role)) throw Error()
+      for (const i of rows) {
+        const key = keys[i]
+        if (!Number.isInteger(i) || index.has(i) || key.project !== first.project ||
+            key.role !== first.role || key.owner !== first.owner) throw Error()
+        index.set(i,id)
+      }
+      return `<option value="${id}">${text(first.project)} · ${text(first.role)} · ${text(first.owner,'未指定')}（${rows.length}）</option>`
+    })
+    if (!options.length) return ''
+    for (const [i,id] of index) items[i].assignment = id
+    return `<select id="assignment" aria-label="按项目、岗位和负责人筛选"><option value="">全部岗位和负责人</option>${options.join('')}</select>`
+  } catch { return '' }
+}
+
+export function renderBoard(snapshot = {}, tasks) {
   snapshot ??= {}
   const checkedAt = snapshot.checkedAt ?? snapshot.at
   const projects = new Map()
@@ -548,6 +572,7 @@ export function renderBoard(snapshot = {}) {
         <button id="clear" type="button" disabled>清除筛选</button></div>
       <div class="filters">
         <label>${icon('search')}<input type="search" id="query" placeholder="搜索标题、卡号、负责人或设备" aria-label="搜索"></label>
+        ${personalFilter(items,tasks)}
         <select id="project" aria-label="按项目筛选"><option value="">全部项目</option>${Array.from(projects,([name,id])=>`<option value="${id}">${text(name,'项目未知')}</option>`).join('')}</select>
         <select id="status" aria-label="按状态筛选"><option value="all">全部状态</option>${items.some(i => i.card.paused === true) ? '<option value="paused">已暂停</option>' : ''}${Object.entries(states).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
       </div></div>
@@ -580,6 +605,7 @@ let position = ''
 const query = el('query')
 const statusFilter = el('status')
 const project = el('project')
+const assignment = el('assignment')
 const compact = window.matchMedia('(max-width: 860px)')
 const sheet = el('sheet')
 let view = 'board'
@@ -697,7 +723,7 @@ function refresh() {
   const term = query.value.trim().toLowerCase()
   const state = statusFilter.value
   for (const post of posts) post.setAttribute('aria-pressed',post.dataset.position === position)
-  const filtered = position !== '' || !!term || project.value !== '' || state !== 'all'
+  const filtered = !!assignment?.value || position !== '' || !!term || project.value !== '' || state !== 'all'
   const duty = posts.find(post=>post.dataset.position === position)
   el('heading').textContent = trace ? '回调时间线' : inbox ? '待本人处理' :
     duty ? duty.querySelector('b').textContent + ' · 任务' : '任务列表'
@@ -706,7 +732,7 @@ function refresh() {
   el('events').hidden = !trace
   for (const button of metrics) button.setAttribute('aria-pressed',button.dataset.filter === state)
   for (const row of rows) {
-    row.hidden = (position !== '' && row.dataset.post !== position) || (inbox && row.dataset.inbox !== 'yes') ||
+    row.hidden = (assignment?.value && row.dataset.assignment !== assignment.value) || (position !== '' && row.dataset.post !== position) || (inbox && row.dataset.inbox !== 'yes') ||
       (project.value !== '' && row.dataset.project !== project.value) ||
       (state === 'paused' ? row.dataset.paused !== 'yes' : state !== 'all' && row.dataset.state !== state) ||
       (term !== '' && !terms[row.dataset.index].includes(term))
@@ -725,6 +751,7 @@ for (const post of posts) post.addEventListener('click', () => {
   if (position === post.dataset.position) return resetFilters()
   const row = rows[Number(post.dataset.focus)]
   if (!row || row.dataset.post !== post.dataset.position) return
+  if (assignment) assignment.value = ''
   position = post.dataset.position
   project.value = row.dataset.project
   statusFilter.value = 'all'
@@ -734,6 +761,7 @@ for (const post of posts) post.addEventListener('click', () => {
   if (!compact.matches) row.scrollIntoView({block:'nearest'})
 })
 function resetFilters() {
+  if (assignment) assignment.value = ''
   position = ''
   query.value = project.value = ''
   statusFilter.value = 'all'
@@ -756,7 +784,12 @@ for (const button of metrics) button.addEventListener('click', () => {
   else refresh()
 })
 query.addEventListener('input',refresh)
-project.addEventListener('change',() => { position = ''; refresh() })
+assignment?.addEventListener('change', () => {
+  position = ''
+  project.value = ''
+  refresh()
+})
+project.addEventListener('change',() => { if (assignment) assignment.value = ''; position = ''; refresh() })
 statusFilter.addEventListener('change',refresh)
 el('clear').addEventListener('click',resetFilters)
 el('close').addEventListener('click',() => sheet.close())
@@ -831,6 +864,7 @@ main{padding:22px 0 40px}
 .tools{padding:18px 20px 16px}
 #clear{font-size:13px}
 #clear:enabled{color:var(--mint);font-weight:600}
+.filters #assignment{grid-column:1/-1}
 .filters{display:grid;grid-template-columns:1.75fr 1fr 1fr;gap:9px;margin-top:14px}
 .filters label{position:relative;min-width:0}
 .filters svg{position:absolute;top:11px;left:11px;color:var(--muted)}
