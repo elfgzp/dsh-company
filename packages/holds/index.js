@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const ticket = row => digest([row.fingerprint,row.salt])
+const quoteBinding = selection => digest([selection.deviceId,selection.provider,selection.modelId,selection.poolId,
+  selection.windows.map(w=>[w.windowId,w.unit,w.cost])])
 
 const ids = ['operationId','deviceId','runId','sessionId','cardId','domain','poolId']
 const route = ['quoteId','provider','modelId','deviceId','poolId']
@@ -85,7 +87,13 @@ export function openHolds(path, {now=Date.now}={}) {
     );
     CREATE TABLE IF NOT EXISTS hold_settlement (
       fingerprint TEXT PRIMARY KEY REFERENCES holds(fingerprint), proof TEXT NOT NULL, evidence TEXT NOT NULL
-    )`)
+    );
+    CREATE TABLE IF NOT EXISTS hold_unstarted (
+      fingerprint TEXT PRIMARY KEY REFERENCES holds(fingerprint), evidence TEXT NOT NULL,
+      card TEXT NOT NULL, version INTEGER NOT NULL, quote TEXT NOT NULL, route TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS unstarted_card ON hold_unstarted(card,version);
+    CREATE INDEX IF NOT EXISTS unstarted_quote ON hold_unstarted(quote)`)
   const find = db.prepare('SELECT fingerprint,salt,settled FROM holds WHERE fingerprint=?')
   const basis = db.prepare('SELECT * FROM hold_basis WHERE fingerprint=?')
   const prior = db.prepare('SELECT * FROM hold_basis WHERE original=?')
@@ -94,10 +102,15 @@ export function openHolds(path, {now=Date.now}={}) {
     (fingerprint,salt,operation,epoch,card,version,run,quote,domain,session)
     SELECT :fingerprint,:salt,:operation,:epoch,:card,:version,:run,:quote,:domain,:session
     WHERE NOT EXISTS (SELECT 1 FROM holds WHERE (card=:card AND version>=:version)
-      OR (operation=:operation AND (epoch>=:epoch OR card<>:card OR domain<>:domain)))`)
+      OR (operation=:operation AND (epoch>=:epoch OR card<>:card OR domain<>:domain)))
+      AND NOT EXISTS (SELECT 1 FROM hold_unstarted WHERE (card=:card AND version>:version)
+        OR (quote=:quote AND (card<>:card OR version<>:version OR route<>:route)))`)
   const release = db.prepare('UPDATE holds SET settled=1 WHERE fingerprint=? AND settled=0')
   const saveSettlement = db.prepare('INSERT INTO hold_settlement VALUES (?,?,?)')
   const readSettlement = db.prepare('SELECT proof,evidence FROM hold_settlement WHERE fingerprint=?')
+  const saveUnstarted = db.prepare('INSERT INTO hold_unstarted VALUES (?,?,?,?,?,?)')
+  const readUnstarted = db.prepare('SELECT evidence FROM hold_unstarted WHERE fingerprint=?')
+  const markUnstarted = db.prepare('UPDATE holds SET settled=2,card=?,quote=? WHERE fingerprint=? AND settled=0')
   const charge = db.prepare('INSERT INTO costs VALUES (?,?,?,?,?)')
   const costs = db.prepare('SELECT cost,unit FROM costs JOIN holds USING(fingerprint) WHERE pool=? AND window=? AND settled=0')
   let closed = false, writing = false
@@ -124,7 +137,7 @@ export function openHolds(path, {now=Date.now}={}) {
         row = {fingerprint,salt:randomUUID()}
         const result = insert.run({...row,operation:digest(job.operationId),epoch:job.epoch,
           card:digest(job.cardId),version:job.version,run:digest(job.runId),quote:digest(job.poolId),
-          domain:digest(job.domain),session:digest(job.sessionId)})
+          domain:digest(job.domain),session:digest(job.sessionId),route:quoteBinding(job.selection)})
         if (!result.changes) throw Error('Stale generation')
         pin.run(fingerprint,original,digest(scope),at,job.validUntil)
         for (const w of job.selection.windows)
@@ -249,9 +262,30 @@ export function openHolds(path, {now=Date.now}={}) {
     }catch{return false}
     finally{try{if(db.isTransaction)db.exec('ROLLBACK')}finally{writing=false}}
   }
+  // The caller must independently prove the work was never emitted. Time
+  // alone only expires admission, it does not release an existing hold.
+  function releaseUnstarted(command,evidence) {
+    if(closed||writing||typeof evidence!=='string'||!/^[a-f0-9]{64}$/.test(evidence))return false
+    try {
+      const fingerprint=identity(command,true),at=now()
+      if(!fingerprint||!time(at)||at<command.validUntil||!command.runId.startsWith('node:'))return false
+      writing=true
+      db.exec('BEGIN IMMEDIATE')
+      const row=find.get(fingerprint),first=basis.get(fingerprint)
+      if(!row||!first||first.issued>at||command.reservationId!==ticket(row))return false
+      if(row.settled)return row.settled===2&&readUnstarted.get(fingerprint)?.evidence===evidence
+      saveUnstarted.run(fingerprint,evidence,digest(command.cardId),command.version,digest(command.poolId),quoteBinding(command.selection))
+      // Retain the operation, run and fingerprint as replay fences. Move the
+      // unique card/version and quote keys only after saving their history.
+      if(markUnstarted.run(digest(['unstarted-card',fingerprint]),digest(['unstarted-quote',fingerprint]),fingerprint).changes!==1)return false
+      db.exec('COMMIT')
+      return true
+    }catch{return false}
+    finally{try{if(db.isTransaction)db.exec('ROLLBACK')}finally{writing=false}}
+  }
   function close() {
     if (!closed) db.close()
     closed = true
   }
-  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,close})
+  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,releaseUnstarted,close})
 }

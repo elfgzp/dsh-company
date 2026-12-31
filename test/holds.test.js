@@ -54,6 +54,35 @@ test('a historical release without an evidence row cannot sign a replay', t => {
   assert.equal(db.wasSettled(command,stop.evidence),false)
   assert.equal(db.settleWithProof(command,stop),false)
 })
+test('only exact unstarted evidence releases an expired hold and permits a new attempt on the same card', t => {
+  const dir=mkdtempSync(join(tmpdir(),'reopen-unstarted-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const path=join(dir,'holds.db')
+  let at=100
+  const db=book(t,path,()=>at)
+  const first={...request(),runId:'node:first'}
+  const {confirmed,...c}=db.reserve(first,capacity())
+  const next={...first,operationId:'another-operation',runId:'node:retry',sessionId:'different-seat',validUntil:160}
+  const evidence='1'.repeat(64)
+  assert.equal(db.releaseUnstarted(c,evidence),false)
+  at=150
+  assert.equal(db.releaseUnstarted({...c,deviceId:'another-device'},evidence),false)
+  assert.equal(db.releaseUnstarted({...c,reservationId:'incorrect'},evidence),false)
+  assert.equal(db.reserve(next,capacity()),null)
+  assert.equal(db.releaseUnstarted(c,evidence),true)
+  assert.equal(db.reserved(pool,'week','points'),0)
+  db.close()
+  const after=book(t,path,()=>at)
+  assert.equal(after.releaseUnstarted(c,'2'.repeat(64)),false)
+  assert.equal(after.releaseUnstarted(c,evidence),true)
+  assert.equal(after.wasSettled(c,evidence),false)
+  assert.equal(after.reserve({...next,cardId:'unrelated'},capacity()),null)
+  assert.equal(after.reserve({...next,selection:{...next.selection,modelId:'different-model'}},capacity()),null)
+  assert.equal(after.reserve({...next,operationId:first.operationId},capacity()),null)
+  assert.equal(after.reserve(next,capacity())?.confirmed,true)
+  assert.equal(after.releaseUnstarted(c,evidence),true)
+  assert.equal(after.reserved(pool,'week','points'),4)
+})
 function book(t,path=':memory:',now=()=>100) {
   const db = openHolds(path,{now})
   t.after(()=>db.close())
