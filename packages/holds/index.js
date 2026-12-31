@@ -88,6 +88,9 @@ export function openHolds(path, {now=Date.now}={}) {
     CREATE TABLE IF NOT EXISTS hold_settlement (
       fingerprint TEXT PRIMARY KEY REFERENCES holds(fingerprint), proof TEXT NOT NULL, evidence TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS hold_provider_request (
+      request_proof TEXT PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL REFERENCES holds(fingerprint)
+    );
     CREATE TABLE IF NOT EXISTS hold_unstarted (
       fingerprint TEXT PRIMARY KEY REFERENCES holds(fingerprint), evidence TEXT NOT NULL,
       card TEXT NOT NULL, version INTEGER NOT NULL, quote TEXT NOT NULL, route TEXT NOT NULL
@@ -108,6 +111,9 @@ export function openHolds(path, {now=Date.now}={}) {
   const release = db.prepare('UPDATE holds SET settled=1 WHERE fingerprint=? AND settled=0')
   const saveSettlement = db.prepare('INSERT INTO hold_settlement VALUES (?,?,?)')
   const readSettlement = db.prepare('SELECT proof,evidence FROM hold_settlement WHERE fingerprint=?')
+  const readProvider = db.prepare('SELECT request_proof FROM hold_provider_request WHERE fingerprint=?')
+  const bindProvider = db.prepare('INSERT INTO hold_provider_request VALUES (?,?)')
+  const validProviderProof=value=>value===undefined||typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
   const saveUnstarted = db.prepare('INSERT INTO hold_unstarted VALUES (?,?,?,?,?,?)')
   const readUnstarted = db.prepare('SELECT evidence FROM hold_unstarted WHERE fingerprint=?')
   const markUnstarted = db.prepare('UPDATE holds SET settled=2,card=?,quote=? WHERE fingerprint=? AND settled=0')
@@ -246,21 +252,22 @@ export function openHolds(path, {now=Date.now}={}) {
       return row?.settled===1&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.evidence===evidence
     }catch{return false}
   }
-  function wasSettledForRetry(command,evidence) {
+  function wasSettledForRetry(command,evidence,{requestProof}={}) {
     try {
-      if(closed||writing||typeof evidence!=='string'||!/^[a-f0-9]{64}$/.test(evidence)||!command?.runId?.startsWith('node:'))return false
+      if(closed||writing||!validProviderProof(requestProof)||typeof evidence!=='string'||!/^[a-f0-9]{64}$/.test(evidence)||!command?.runId?.startsWith('node:'))return false
       const fingerprint=identity(command,true),row=fingerprint&&find.get(fingerprint)
-      return row?.settled===3&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.evidence===evidence
+      return row?.settled===3&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.evidence===evidence&&
+        readProvider.get(fingerprint)?.request_proof===requestProof
     }catch{return false}
   }
   // The owner must independently verify the terminal failure and accounting.
   // Only an owned node may vacate the per-card slot after an executed attempt.
-  function settleForRetry(command,proof) {
-    if(typeof command?.runId!=='string'||!command.runId.startsWith('node:'))return false
-    return settleProof(command,proof,true)
+  function settleForRetry(command,proof,{requestProof}={}) {
+    if(typeof command?.runId!=='string'||!command.runId.startsWith('node:')||!validProviderProof(requestProof))return false
+    return settleProof(command,proof,true,requestProof)
   }
   function settleWithProof(command,proof){return settleProof(command,proof,false)}
-  function settleProof(command,proof,retry) {
+  function settleProof(command,proof,retry,requestProof) {
     if(closed||writing)return false
     try {
       const fingerprint=identity(command,true),proofHash=settlementProof(proof)
@@ -269,8 +276,10 @@ export function openHolds(path, {now=Date.now}={}) {
       db.exec('BEGIN IMMEDIATE')
       const row=find.get(fingerprint),first=basis.get(fingerprint),at=now()
       if(!row||command.reservationId!==ticket(row)||!first||!time(at)||proof.accountedAt<=first.issued||proof.accountedAt>at)return false
-      if(row.settled)return row.settled===(retry?3:1)&&readSettlement.get(fingerprint)?.proof===proofHash
+      if(row.settled)return row.settled===(retry?3:1)&&readSettlement.get(fingerprint)?.proof===proofHash&&
+        (!retry||readProvider.get(fingerprint)?.request_proof===requestProof)
       if(retry){
+        if(requestProof!==undefined)bindProvider.run(requestProof,fingerprint)
         saveUnstarted.run(fingerprint,proof.evidence,digest(command.cardId),command.version,digest(command.poolId),quoteBinding(command.selection))
         if(markRetry.run(digest(['retry-card',fingerprint]),digest(['retry-quote',fingerprint]),fingerprint).changes!==1)return false
       }else if(release.run(fingerprint).changes!==1)return false

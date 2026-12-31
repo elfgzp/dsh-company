@@ -77,6 +77,28 @@ test('one accounted node backoff permits a new route without replaying the origi
  assert.equal(after.reserved(pool,'week','points'),4)
 })
 
+test('a provider request can account for only one node even after opening a second ledger connection',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'holds-provider-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const path=join(dir,'holds.sqlite')
+ let at=100
+ const first=book(t,path,()=>at)
+ const {confirmed:_,...one}=first.reserve({...request(),runId:'node:first'},capacity())
+ const {confirmed:__,...two}=first.reserve({...request(2),runId:'node:second'},capacity())
+ const requestProof='b'.repeat(64),otherRequest='c'.repeat(64)
+ const stop={...proof,evidence:'1'.repeat(64)},otherStop={...proof,evidence:'2'.repeat(64)}
+ at=102
+ assert.equal(first.settleForRetry(one,stop,{requestProof}),true)
+ first.close()
+ const second=book(t,path,()=>at)
+ assert.equal(second.wasSettledForRetry(one,stop.evidence,{requestProof}),true)
+ assert.equal(second.wasSettledForRetry(one,stop.evidence,{requestProof:otherRequest}),false)
+ assert.equal(second.settleForRetry(two,otherStop,{requestProof}),false)
+ assert.equal(second.reserved(pool,'week','points'),4)
+ assert.equal(second.settleForRetry(two,otherStop,{requestProof:otherRequest}),true)
+ assert.equal(second.reserved(pool,'week','points'),0)
+})
+
 test('a historical release without an evidence row cannot sign a replay', t => {
   let at=100
   const db=book(t,':memory:',()=>at)
