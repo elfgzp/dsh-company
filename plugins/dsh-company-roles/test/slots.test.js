@@ -261,3 +261,35 @@ test('wait for a deferred permission write and recheck ownership before naming',
     assert.equal(f.calls.rename.length, lose ? 0 : 1)
   }
 })
+
+test('passive memberSeat fails if the slot changes during a controller read', async t => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const { openDesk } = await import('../desk.js')
+  const f = fixture(t), slots = f.open()
+  f.seed('original')
+  assert.equal((await slots.resolve({ ...role, sessionId:'original' })).state, 'idle')
+  const desk = openDesk({ deviceId:'local', slots, bindings:()=>[create],
+    resources:{ demand:()=>({ release:'1'.repeat(64), rows:[] }), onUpdate:()=>()=>{} } })
+  t.after(()=>desk.close())
+  const sample = ()=>desk.memberSeat(role.project,role.role)
+  assert.equal((await sample()).sessionId,'original')
+  let changed = 0
+  f.duringState = () => {
+    const db = new DatabaseSync(join(f.dir,'slots.sqlite'))
+    try { changed = db.prepare("UPDATE slots SET session='replacement' WHERE session='original'").run().changes }
+    finally { db.close() }
+  }
+  assert.equal(await sample(),null)
+  assert.equal(changed,1)
+  assert.deepEqual(f.calls,{ create:[], rename:[], set:[], unexpected:0 })
+})
+
+test('passive slot verification never enrolls an explicit id or allocates a session', async t => {
+  const f = fixture(t), slots = f.open()
+  f.seed('manual')
+  for (const input of [{...role,sessionId:'manual'},create]) {
+    assert.deepEqual(await slots.resolve(input,{passive:true}), {state:'unbound',created:false})
+  }
+  assert.deepEqual(await slots.resolve(role),{state:'unbound',created:false})
+  assert.deepEqual(f.calls,{create:[],rename:[],set:[],unexpected:0})
+})

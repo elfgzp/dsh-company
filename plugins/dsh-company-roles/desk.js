@@ -1,5 +1,6 @@
 // Make one review proposal per project position. This contains no model,
 // messaging, dispatch or authority adapter. An offer is never a grant.
+import {isDeepStrictEqual as same} from 'node:util'
 const text=s=>typeof s==='string'&&s.trim()===s&&s.length>0&&s.length<=160&&!/[\u0000-\u001f]/.test(s)
 const key=(project,role)=>JSON.stringify([project,role])
 // A verified successor is still only a nomination. It must not inherit a
@@ -13,8 +14,7 @@ function exact(offer,expected){
       return d?.enumerable&&d.value===v
     })
 }
-function group(source,bindings){
-  const {release,rows}=source.demand()
+function group({release,rows},bindings){
   if(!/^[0-9a-f]{64}$/.test(release)||!Array.isArray(rows)||rows.length>10000||
     !Array.isArray(bindings)||bindings.length>128)throw Error('Invalid inputs')
   const groups=new Map(),seen=new Set()
@@ -46,7 +46,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
   let observed=new Set()
   const waiting=new Map(),reviewed=new Set()
   const listeners=new Set()
-  const read=()=>group(resources,bindings())
+  const read=()=>group(resources.demand(),bindings())
   // Share a single deadline across positions. Never poll an empty queue.
   function arm(){
     clearTimeout(timer)
@@ -186,6 +186,33 @@ export function openDesk({resources,slots,deviceId,bindings}){
   function current(){
     try{return !closed&&!invalid&&published===JSON.stringify(read())}catch{return false}
   }
+  async function memberSeat(project,role){
+    if(!text(project)||!text(role))return null
+    const matches=s=>s.project===project&&s.role===role
+    function available(session){
+      if(closed||invalid)return null
+      const roster=bindings(),demand=resources.demand()
+      const seats=roster.filter(matches)
+      if(seats.length!==1||!text(seats[0].workspaceId))return null
+      const spec=seats[0],id=session??spec.sessionId
+      if(spec.sessionId!==undefined&&(!text(spec.sessionId)||spec.sessionId!==id))return null
+      if(id&&roster.some(r=>r!==spec&&r.sessionId===id))return null
+      // Check live demand too: the next regular offer may still be in flight.
+      if(group(demand,roster).some(g=>matches(g)&&g.items.some(item=>!(waiting.get(stage(item))>Date.now())))||
+        [...ready,...approvals].some(item=>matches(item)||item.sessionId===id))return null
+      return {release:demand.release,spec:structuredClone(spec)}
+    }
+    try{
+      const before=available()
+      if(!before)return null
+      const {workspaceId}=before.spec
+      // Never pass a session id: it could register a missing manual slot.
+      const slot=await slots.resolve({project,role,workspaceId,allowCreate:false},{passive:true})
+      if(slot.state!=='idle'||slot.created!==false||!text(slot.sessionId)||
+        !same(before,available(slot.sessionId)))return null
+      return {project,role,deviceId,workspaceId,sessionId:slot.sessionId}
+    }catch{return null}
+  }
   async function verify(input){
     try{
       const pick=ready.find(item=>exact(input,item))
@@ -207,7 +234,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
   }
   const off=resources.onUpdate(changed)
   return Object.freeze({
-    version:1,refresh,changed,interaction,defer,
+    version:1,refresh,changed,interaction,defer,memberSeat,
     // A signed proposal can only point at a unique seat carried by this
     // installation. Registration says nothing about idleness or authority.
     registered(input){

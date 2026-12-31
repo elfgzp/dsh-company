@@ -581,3 +581,28 @@ test('a missed approval event only resamples open requests until the gateway cle
  assert.equal(f.service.candidates().length,2)
  assert.equal(f.calls.writes,0)
 })
+
+test('companyRoles v1 memberSeat uses a carried idle seat without waking, assigning or mutating it',async t=>{
+ const f=await previous(t)
+ f.host.companyResources.demand=()=>({release:f.device.release,rows:[]})
+ const cold=dormant(f),before=f.pins()
+ f.start()
+ await f.service.refresh({passive:true})
+ const {project,role,workspaceId}=f.bindings[0]
+ const check=()=>f.service.memberSeat(project,role)
+ assert.equal(await check(),null)
+ assert.equal(cold.info.count,0)
+ f.agents.set(cold.id,cold.agent)
+ assert.deepEqual(await check(),{project,role,deviceId:'local',workspaceId,sessionId:cold.id})
+ cold.agent.inbox.nextTurn.push('queued')
+ assert.equal(await check(),null)
+ cold.agent.inbox.nextTurn=[]
+ f.host.sessionController.state=async({sessionId})=>({active:true,sessionId,running:true,queue:[],pendingInput:['approval'],cursor:7})
+ assert.equal(await check(),null)
+ f.host.permissionPresets.current=()=> 'write'
+ assert.equal(await check(),null)
+ assert.deepEqual(f.service.candidates(),[])
+ assert.deepEqual(f.pins(),before)
+ f.stop()
+ assert.equal(await check(),null)
+})

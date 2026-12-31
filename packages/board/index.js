@@ -177,12 +177,57 @@ const waits = new Map(Object.entries({
   unregistered:'待登记岗位', occupied:'等待岗位空闲', backoff:'等待复查时间'
 }))
 
+const memberPhases = new Map(Object.entries({
+  ready:'待岗位核对', device:'设备异常', advisor:'技术协调', manager:'等待裁决',
+  'await-source':'等待原单更新', busy:'等待原会话空闲', 'await-proof':'等待核实原单'
+}))
+const displayLine = (x,limit) => typeof x === 'string' && x.length > 0 && x.length <= limit &&
+  x.trim() === x && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(x)
+const positionName = x => displayLine(x,160) && !/[<>]/.test(x)
+// A pasted endpoint, operation digest or session UUID is not a display label.
+const privateRef = /[a-z][a-z0-9+.-]*:\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|[a-f0-9]{64}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i
+const memberText = (x,limit) => displayLine(x,limit) && !privateRef.test(x)
+const memberRole = x => positionName(x) && !privateRef.test(x)
+
+function memberStep({workflow,nextRole,deviceReady,seatVerified},duty) {
+  const {name,phase,index,work,reason,roles,events} = workflow ?? {}
+  if (!memberPhases.has(phase) || !memberText(name,80) || !memberText(work,160) ||
+      !memberText(reason,512) || !Array.isArray(roles) || roles.length < 2 || roles.length > 8 ||
+      !Array.from(roles).every(memberRole) || new Set(roles).size !== roles.length ||
+      !Number.isInteger(index) || index < 0 || index >= roles.length || !Array.isArray(events)) return
+  const waiting = ['await-source','busy','await-proof'].includes(phase)
+  if (waiting ? nextRole !== null || seatVerified :
+      !memberRole(nextRole) || (phase === 'ready' ? nextRole !== roles[index] : roles.includes(nextRole))) return
+
+  // The plan stays on the same step while an exception is handled elsewhere.
+  // Only the original card supplies the execution state and navigation target.
+  const stage = memberPhases.get(phase)
+  const state = !deviceReady || phase === 'device' ? '设备待核实' : seatVerified ? '可领票' : '岗位会话待核实'
+  const chain = roles.map((role,i) => i === index ? '<b aria-current="step">'+text(role)+'</b>' : text(role)).join(' → ')
+  const recent = events.slice(-3).reverse()
+  for (const event of recent) {
+    if (!memberText(event?.label,512) || !Number.isSafeInteger(event.at) || event.at < 0 || !valid(event.at)) return
+  }
+  const history = recent.map(e => '<div>'+stamp(e.at)+' · '+text(e.label)+'</div>').join('')
+  return {
+    label:waiting ? stage : '流转 · '+text(nextRole)+' · '+state,
+    detail:[
+      '<b>'+text(name)+'</b> · '+stage,
+      '计划成员 · '+chain,
+      waiting ? duty : duty+'\n当前责任岗 · '+text(nextRole)+' · '+state,
+      text(reason),
+      (phase === 'ready' ? '下一步要求' : '原步骤要求')+' · '+text(work),
+      '<span class="muted">业务执行仍需原单授权和实际签收。</span>',
+      ...(history ? ['<details class="member-log"><summary>最近流转记录</summary>'+history+'</details>'] : [])
+    ].join('\n')
+  }
+}
+
 // A follow-up is display evidence only. Neither the original card nor its
 // destination is changed when the optional service reports a different seat.
 function positionSteps(snapshot, cards) {
   const result = new Map()
-  const name = x => typeof x === 'string' && x.length > 0 && x.length <= 160 &&
-    x.trim() === x && !/[<>\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(x)
+  const name = positionName
   function unique(rows) {
     const index = new Map()
     for (const row of rows) {
@@ -206,7 +251,10 @@ function positionSteps(snapshot, cards) {
           !name(reviewRole) || card.reviewRole != null && card.reviewRole !== reviewRole ||
           typeof deviceReady !== 'boolean' || typeof seatVerified !== 'boolean') continue
       const duty = '跟进岗 · '+text(reviewRole)
-      if (nextRole === null && !seatVerified && waits.has(step)) {
+      if (step === 'member') {
+        const member = memberStep(item,duty)
+        if (member) result.set(id,member)
+      } else if (nextRole === null && !seatVerified && waits.has(step)) {
         result.set(id,{label:waits.get(step), detail:duty+'\n'+waits.get(step)})
       } else if (name(nextRole) && duties.has(step)) {
         const state = !deviceReady ? '设备待核实' : seatVerified ? '可领票' : '岗位会话待核实'
@@ -895,6 +943,10 @@ article h2{margin:12px 0 5px;font-size:19px}
 .summary h3:not(:first-child){margin-top:13px}
 .summary strong,.summary.blocked h3:first-child{color:var(--tone)}
 .note{white-space:pre-wrap}
+.note [aria-current=step]{color:var(--mint);background:var(--tint);padding:1px 5px;border-radius:5px}
+.member-log{white-space:normal;font-size:13px}
+.member-log summary{cursor:pointer;color:var(--mint);font-weight:600}
+.member-log div{margin-top:6px}
 .retry{margin-top:12px;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12px}
 .retry svg{width:15px}
 dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:10px 20px;align-items:baseline}

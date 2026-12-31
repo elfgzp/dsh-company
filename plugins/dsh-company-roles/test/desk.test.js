@@ -360,3 +360,75 @@ test('bounded parallel inspection keeps priority order and never overlaps enroll
  f.rows[0].version++
  assert.equal(await f.desk.offer(pick,{individual:true}),null)
 })
+
+test('memberSeat passively inspects an existing position outside the queue and never registers a supplied id',async t=>{
+  const spec={...slot,sessionId:'existing'},calls=[]
+  const desk=openDesk({
+    resources:{demand:()=>({release,rows:[]}),onUpdate:()=>()=>{}},
+    deviceId:'machine',bindings:()=>[spec],
+    slots:{async resolve(input,options){
+      calls.push([input,options])
+      return {state:'idle',created:false,sessionId:'existing',extra:'private'}
+    }}
+  })
+  t.after(()=>desk.close())
+  const {project,role,workspaceId,sessionId}=spec
+  assert.deepEqual(await desk.memberSeat(project,role),{project,role,workspaceId,deviceId:'machine',sessionId})
+  assert.deepEqual(calls,[[{project,role,workspaceId,allowCreate:false},{passive:true}]])
+  assert.deepEqual(desk.candidates(),[])
+  assert.deepEqual(desk.snapshot(),[])
+  assert.equal(await desk.memberSeat(project,'missing'),null)
+  assert.equal(calls.length,1)
+})
+
+test('memberSeat denies a regular candidate or any change during its host read',async t=>{
+  const {project,role}=slot
+  const f=fixture(t)
+  await f.desk.refresh()
+  assert.equal(await f.desk.memberSeat(project,role),null)
+  assert.equal(f.reads.length,1)
+  for(const change of [
+    x=>x.bindings[0].workspaceId='moved',
+    x=>x.bindings.push({...slot}),
+    x=>x.rows.push(one),
+    x=>x.desk.close()
+  ]){
+    const x=fixture(t)
+    x.rows=[]
+    x.bindings=[{...slot}]
+    x.before=()=>change(x)
+    assert.equal(await x.desk.memberSeat(project,role),null)
+    assert.equal(x.reads.length,1)
+  }
+})
+
+test('memberSeat fails closed on unavailable, ambiguous and unproven seats',async t=>{
+  const {project,role}=slot
+  const x=fixture(t)
+  x.rows=[]
+  x.bindings=[{...slot,sessionId:'wrong'}]
+  assert.equal(await x.desk.memberSeat(project,role),null)
+  x.bindings=[slot,{...slot,role:'another',sessionId:'s-work'}]
+  assert.equal(await x.desk.memberSeat(project,role),null)
+  x.bindings=[slot]
+  for(const state of ['busy','approval','offline','unbound','uncertain','conflict']){
+    x.mode=state
+    assert.equal(await x.desk.memberSeat(project,role),null,state)
+  }
+  x.mode='idle'
+  assert.equal((await x.desk.memberSeat(project,role)).sessionId,'s-work')
+  assert.deepEqual(x.desk.candidates(),[])
+})
+
+test('memberSeat will not return a session across release changes or incomplete passive checks',async t=>{
+  let current=release,result={state:'idle',sessionId:'s',created:false}
+  const desk=openDesk({deviceId:'host',bindings:()=>[slot],
+    resources:{demand:()=>({release:current,rows:[]}),onUpdate:()=>()=>{}},
+    slots:{resolve:async()=>{current='2'.repeat(64);return result}}})
+  t.after(()=>desk.close())
+  assert.equal(await desk.memberSeat(slot.project,slot.role),null)
+  for(const created of [true,undefined]){
+    result={...result,created}
+    assert.equal(await desk.memberSeat(slot.project,slot.role),null)
+  }
+})

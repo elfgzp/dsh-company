@@ -285,7 +285,7 @@ function carriedDesk(resources,slots,bindings,release,ctx,dir){
         requirePrivate(before&&(!sessionId||sessionId===before.sessionId))
         const valid=()=>same(before,lookup())
         const inspect=async()=>{
-          const result=await slots.resolve({project,role,workspaceId,allowCreate:false})
+          const result=await slots.resolve({project,role,workspaceId,allowCreate:false},options)
           requirePrivate(result.created===false&&result.sessionId===before.sessionId&&valid())
           return result
         }
@@ -375,6 +375,7 @@ export function apply(ctx){
       approvals:()=>desk?.approvals()??[],
       verifyApproval:async input=>await desk?.verifyApproval(input)??false,
       registered:input=>carrying&&desk?.registered(input)===true,
+      memberSeat:async(project,role)=>await desk?.memberSeat(project,role)??null,
       verify:async input=>await desk?.verify(input)??false,
       defer:(offer,retryAt,rotate)=>desk?.defer(offer,retryAt,rotate)??false,
       refresh:async options=>await ready()?.refresh(options)??false,

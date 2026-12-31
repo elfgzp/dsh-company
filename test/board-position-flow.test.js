@@ -108,3 +108,61 @@ test('a mixed queue only shows the independently matched card, including after a
   const held = host({mode:'native',cards:[{...card,retryAt:11}],checkedAt:10})
   assert.doesNotMatch(await held(first),/岗位流转/)
 })
+
+const workflow = {name:'发布核对',phase:'ready',index:1,work:'检查 A & B 的差异',reason:'等待复核',
+  roles:['开发','复核','发布'],events:[{label:'收到自测证据',at:1700000000000}]}
+const member = {...item,step:'member',nextRole:'复核',seatVerified:false,workflow}
+const article = html => html.match(/<article [^>]*>[\s\S]*?<\/article>/)[0]
+
+test('member plan preserves the original card and jump, separating responsibility from execution',async () => {
+  const read = host()
+  const html = await read(source({...member,deviceId:'private-device',actionId:'private-operation',
+    followup:{sessionId:'private-session',workspaceId:'private-space'},workflow:{...workflow,
+      actionId:'private-step',address:'https://private-host',events:[{...workflow.events[0],proof:'private-proof'}]}}))
+  const detail = article(html)
+  for (const part of ['岗位流转','发布核对','跟进岗 · Coordinator','当前责任岗 · 复核','检查 A &amp; B 的差异',
+    '收到自测证据','2023-11-14 22:13:20 UTC','业务执行仍需原单授权','查看原会话']) assert.ok(detail.includes(part),part)
+  assert.match(detail,/开发[\s\S]*aria-current="step"[^>]*>复核[\s\S]*发布/)
+  assert.match(html,/流转 · 复核/)
+  assert.match(html,/执行中<\/span><strong>0<\/strong>/)
+  assert.match(detail,/阻塞<\/span>/)
+  assert.equal(detail.match(/class="open-session"/g).length,1)
+  assert.ok(detail.includes('data-session-ref="'+ref+'"'))
+  assert.doesNotMatch(html,/private-|已签收|已开工|可领票|actionId/)
+  const unverified = await read(source({...member,deviceReady:false,seatVerified:true}))
+  assert.match(article(unverified),/设备待核实/)
+  assert.doesNotMatch(unverified,/可领票/)
+})
+
+test('exception owners and waiting phases never present the regular step as the recipient',async () => {
+  const read = host()
+  for (const [phase,nextRole,label] of [
+    ['device','运维','设备异常'],['advisor','顾问','技术协调'],['manager','经理','裁决'],
+    ['await-source',null,'等待原单更新'],['busy',null,'等待原会话空闲'],['await-proof',null,'等待核实原单']
+  ]) {
+    const detail = article(await read(source({...member,nextRole,deviceReady:phase!=='device',
+      workflow:{...workflow,phase,reason:'待核对 A & B'}})))
+    assert.ok(detail.includes(label),phase)
+    assert.ok(detail.includes('待核对 A &amp; B'))
+    assert.ok(detail.includes('检查 A &amp; B 的差异'))
+    if(nextRole)assert.ok(detail.includes('当前责任岗 · '+nextRole))
+    else assert.doesNotMatch(detail,/当前责任岗 ·|下一岗 ·/)
+    assert.doesNotMatch(detail,/当前责任岗 · 复核|可领票|已签收|已验收/)
+  }
+})
+
+test('member rendering fails closed on mismatched routing and escapes free-form requirements',async () => {
+  const read = host()
+  const base = await read()
+  const changed = patch => ({...member,workflow:{...workflow,...patch}})
+  const escaped = article(await read(source(changed({work:'核对 <script> 和 "x"'}))))
+  assert.match(escaped,/核对 &lt;script&gt; 和 &quot;x&quot;/)
+  for (const row of [
+    {...member,workflow:null},{...member,version:5},{...member,nextRole:'开发'},changed({phase:'advisor'}),
+    changed({phase:'busy'}),changed({phase:'unsupported'}),changed({index:-1}),changed({index:3}),
+    changed({roles:['复核','复核']}),changed({roles:['开发','复核','<b>']}),changed({roles:['开发']}),
+    changed({events:[{label:'故障',at:'yesterday'}]}),changed({events:[null]}),changed({work:' '}),
+    changed({reason:'访问 https://private-host/task'}),changed({events:[{label:'f'.repeat(64),at:123}]}),
+    changed({roles:['10.0.0.1','复核']})
+  ]) assert.ok(await read(source(row))===base,JSON.stringify(row))
+})

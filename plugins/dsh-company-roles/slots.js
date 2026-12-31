@@ -136,7 +136,7 @@ export function openSlots(ctx, { dir, deviceId }) {
     const read = db.prepare('SELECT session,ready FROM slots WHERE slot=?')
     const claim = db.prepare('INSERT INTO slots(slot,session,ready) VALUES(?,?,?) ON CONFLICT DO NOTHING')
     const complete = db.prepare('UPDATE slots SET ready=1 WHERE slot=? AND session=? AND ready=0')
-    async function resolve(input) {
+    async function resolve(input, options) {
       let id, created = false
       const result = state => ({ state, ...(id ? { sessionId: id } : {}), created })
       try {
@@ -148,7 +148,7 @@ export function openSlots(ctx, { dir, deviceId }) {
         current()
         let row = read.get(key)
         if (!row) {
-          if (!sessionId && spec.allowCreate !== true) return result('unbound')
+          if (options?.passive || (!sessionId && spec.allowCreate !== true)) return result('unbound')
           id = sessionId
           const problem = placement(ctx, workspaceId, id)
           if (problem) return result(problem)
@@ -196,6 +196,10 @@ export function openSlots(ctx, { dir, deviceId }) {
         if (sessionId && sessionId !== id) return result('conflict')
         if (row.ready !== 1) return result('uncertain')
         const sample = await inspect(ctx, spec, id, current)
+        // A roster without a pinned session relies on this row. The database
+        // may have been updated in place while the controller was reading.
+        const latest = read.get(key)
+        if (latest?.session !== id || latest.ready !== 1) return result('conflict')
         return sample.state === 'approval' ? { ...result('approval'), cursor: sample.cursor } : result(sample)
       } catch { return result('uncertain') }
     }
