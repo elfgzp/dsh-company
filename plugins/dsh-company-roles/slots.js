@@ -17,6 +17,34 @@ function valid(spec) {
   })
 }
 
+// Only the host can configure creation. Never derive a mode from work items,
+// existing bindings, or the current default of a previously opened session.
+export function creationPolicy(rows = []) {
+  check(Array.isArray(rows) && rows.length <= 128 && Reflect.ownKeys(rows).length === rows.length + 1)
+  const seen = new Set(), result = []
+  for (let i = 0; i < rows.length; i++) {
+    const row = Object.getOwnPropertyDescriptor(rows, i)?.value
+    check(row && [Object.prototype, null].includes(Object.getPrototypeOf(row)) &&
+      Reflect.ownKeys(row).length === 3 && ['project','role','mode'].every(key => {
+        const field = Object.getOwnPropertyDescriptor(row, key)
+        return field?.enumerable && text(field.value)
+      }))
+    const { project, role, mode } = row, key = JSON.stringify([project, role])
+    check(['read-only','inherit'].includes(mode) && !seen.has(key))
+    seen.add(key)
+    result.push(Object.freeze({ project, role, mode }))
+  }
+  return Object.freeze(result)
+}
+
+function presetInfo(presets, preset) {
+  // A session-only auto selection may mask an explicit approval override.
+  check(text(preset) && !['custom','auto'].includes(preset))
+  const { sandbox, approval } = presets.resolve(preset)
+  check(text(sandbox) && text(approval))
+  return { preset, sandbox, approval }
+}
+
 // Protect the binding history across restarts. A missing or replaced database
 // in a registered directory requires reconciliation, never a fresh create.
 function storage(dir) {
@@ -101,8 +129,8 @@ async function inspect(ctx, spec, id, current, preparing = false) {
     if (!agent) return 'offline'
     if (ctx.agents.get(id) !== agent || agent.session !== session) return 'uncertain'
     if (agent.id !== id || session?.id !== id) return 'conflict'
-    if (ctx.permissionPresets.resolve('read-only')?.sandbox !== 'read-only' ||
-        (!preparing && ctx.permissionPresets.current(session) !== 'read-only')) return 'conflict'
+    if (!preparing && (ctx.permissionPresets.current(session) !== 'read-only' ||
+        ctx.permissionPresets.resolve('read-only')?.sandbox !== 'read-only')) return 'conflict'
     const { nextTurn, nextStep } = agent.inbox ?? {}
     if (!Array.isArray(nextTurn) || !Array.isArray(nextStep)) return 'uncertain'
     if (agent.status === 'running' || nextTurn.length || nextStep.length) return 'busy'
@@ -128,14 +156,44 @@ async function inspect(ctx, spec, id, current, preparing = false) {
   return 'idle'
 }
 
-export function openSlots(ctx, { dir, deviceId }) {
+export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
   check(text(deviceId))
+  const policy = creationPolicy(permissionPolicy)
+  const modeFor = ({project,role}) => policy.find(p => p.project === project && p.role === role)?.mode ?? 'read-only'
+  const slotKey = ({project,role,workspaceId}) =>
+    createHash('sha256').update(JSON.stringify([deviceId, project, role, workspaceId])).digest('hex')
   const { db, guard } = storage(dir)
   let closed = false
   try {
     const read = db.prepare('SELECT session,ready FROM slots WHERE slot=?')
+    const registered = db.prepare('SELECT 1 FROM slots WHERE session=? AND ready=1')
     const claim = db.prepare('INSERT INTO slots(slot,session,ready) VALUES(?,?,?) ON CONFLICT DO NOTHING')
     const complete = db.prepare('UPDATE slots SET ready=1 WHERE slot=? AND session=? AND ready=0')
+    function tracks(id) {
+      try {
+        if (closed || !text(id)) return false
+        guard()
+        return !!registered.get(id)
+      } catch { return false }
+    }
+    function permission(spec) {
+      try {
+        if (closed || !valid(spec)) return null
+        guard()
+        const key = slotKey(spec), row = read.get(key)
+        if (row?.ready !== 1 || (spec.sessionId && spec.sessionId !== row.session)) return null
+        const id = row.session, agent = ctx.agents.get(id), session = agent?.session
+        const active = () => agent?.id === id && session?.id === id && ctx.agents.get(id) === agent &&
+          agent.session === session && !placement(ctx, spec.workspaceId, id)
+        if (!active()) return null
+        const presets = ctx.permissionPresets
+        const info = presetInfo(presets, presets.current(session))
+        guard()
+        const latest = read.get(key)
+        if (latest?.ready !== 1 || latest.session !== id || !active() || presets.current(session) !== info.preset) return null
+        return { mode:modeFor(spec), ...info }
+      } catch { return null }
+    }
     async function resolve(input, options) {
       let id, created = false
       const result = state => ({ state, ...(id ? { sessionId: id } : {}), created })
@@ -143,7 +201,7 @@ export function openSlots(ctx, { dir, deviceId }) {
         if (!valid(input)) return result('conflict')
         const spec = { ...input }
         const { project, role, workspaceId, sessionId } = spec
-        const key = createHash('sha256').update(JSON.stringify([deviceId, project, role, workspaceId])).digest('hex')
+        const key = slotKey(spec), inherit = modeFor(spec) === 'inherit'
         const current = () => { check(!closed); guard() }
         current()
         let row = read.get(key)
@@ -152,10 +210,14 @@ export function openSlots(ctx, { dir, deviceId }) {
           id = sessionId
           const problem = placement(ctx, workspaceId, id)
           if (problem) return result(problem)
+          let expected, defaultPreset
           if (!sessionId) {
             const api = ctx.sessionController, presets = ctx.permissionPresets
-            check([api?.create, api?.rename, api?.state, presets?.set, presets?.current, ctx.agents?.get]
-              .every(fn => typeof fn === 'function') && presets.resolve('read-only')?.sandbox === 'read-only')
+            check([api?.create, api?.rename, api?.state, presets?.current, presets?.resolve, ctx.agents?.get]
+              .every(fn => typeof fn === 'function'))
+            defaultPreset = presets.defaultPreset
+            if (inherit) expected = presetInfo(presets, defaultPreset)
+            else check(typeof presets.set === 'function' && presets.resolve('read-only')?.sandbox === 'read-only')
             id = 'session-' + randomUUID()
           }
           // Commit before the first await. A competing process can observe the
@@ -180,13 +242,29 @@ export function openSlots(ctx, { dir, deviceId }) {
               const boundary = ctx.agents.turnBoundaryOf(session)
               return boundary?.lastTurn === 0 && boundary.openTurnStartSeq === null
             }
+            const initial = ctx.permissionPresets.current(session), seq = session.seq
+            if (defaultPreset !== undefined && initial !== defaultPreset) return result('uncertain')
             if (await inspect(ctx, spec, id, current, true) !== 'idle') return result('uncertain')
-            if (!blank()) return result('uncertain')
-            await bounded(() => ctx.permissionPresets.set(session, 'read-only'), 5000)
-            if (!blank() || ctx.permissionPresets.current(session) !== 'read-only') return result('uncertain')
+            if (!blank() || seq !== session.seq || !text(initial) ||
+                ctx.permissionPresets.current(session) !== initial) return result('uncertain')
+            // DSH pins its default during agent/created. Inheritance never
+            // calls set, even if setup fails or the host default changes.
+            if (!inherit) {
+              const presets = ctx.permissionPresets
+              check(presets.resolve('read-only')?.sandbox === 'read-only')
+              await bounded(() => presets.set(session, 'read-only'), 5000)
+            }
+            const confirmed = () => {
+              if (!blank()) return false
+              const presets = ctx.permissionPresets, preset = presets.current(session)
+              if (!inherit) return preset === 'read-only' && presets.resolve(preset)?.sandbox === 'read-only'
+              const actual = presetInfo(presets, preset)
+              return preset === expected.preset && actual.sandbox === expected.sandbox && actual.approval === expected.approval
+            }
+            if (!confirmed()) return result('uncertain')
             const title = spec.title ?? project + ' · ' + role
             const named = await bounded(() => ctx.sessionController.rename({ sessionId: id, title }), 5000)
-            if (!blank() || !text(named?.title) || ctx.permissionPresets.current(session) !== 'read-only')
+            if (!text(named?.title) || !confirmed())
               return result('uncertain')
             check(complete.run(key, id).changes === 1)
             row = read.get(key)
@@ -207,6 +285,6 @@ export function openSlots(ctx, { dir, deviceId }) {
       if (!closed) db.close()
       closed = true
     }
-    return Object.freeze({ resolve, close })
+    return Object.freeze({ resolve, permission, tracks, close })
   } catch (error) { db.close(); throw error }
 }

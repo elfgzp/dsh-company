@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {homedir} from 'node:os'
 import {DatabaseSync} from 'node:sqlite'
 import {isDeepStrictEqual as same} from 'node:util'
-import {openSlots,placement,bounded} from './slots.js'
+import {openSlots,placement,bounded,creationPolicy} from './slots.js'
 import {openDesk} from './desk.js'
 
 export const name='company-roles'
@@ -298,7 +298,8 @@ function carriedDesk(resources,slots,bindings,release,ctx,dir){
   }
 }
 
-export function apply(ctx){
+export function apply(ctx,config={}){
+  const permissionPolicy=creationPolicy(config.permissionPolicy)
   const root=realpathSync(process.env.DSH_HOME||join(homedir(),'.dsh'))
   const dir=join(root,'state/company-roles')
   if(!lstatSync(dir,{throwIfNoEntry:false}))return
@@ -306,7 +307,7 @@ export function apply(ctx){
   const resources=ctx.companyResources
   if(resources.version!==1||typeof resources.roleDevice!=='function')return
   ctx.effect(()=>{
-    let desk,slots,closed=false,observer,timer,local,creating,carrying=false
+    let desk,slots,closed=false,observer,timer,local,creating,carrying=false,readPermission
     function device(){
       const info=resources.roleDevice()
       if(!info||local&&local!==info.deviceId)throw Error('Host not enrolled')
@@ -357,9 +358,16 @@ export function apply(ctx){
         }
         bindings()
         local=deviceId
-        slots=openSlots(ctx,{dir,deviceId})
+        slots=openSlots(ctx,{dir,deviceId,permissionPolicy})
         const ports=pins?carriedDesk(resources,slots,bindings,release,ctx,dir):{resources,slots}
         desk=openDesk({...ports,deviceId,bindings})
+        readPermission=(project,role)=>{
+          const seats=()=>bindings().filter(b=>b.project===project&&b.role===role)
+          const before=seats()
+          if(before.length!==1)return null
+          const result=slots.permission(before[0])
+          return result&&same(before,seats())?result:null
+        }
         desk.onUpdate(()=>{
           followApprovals()
           for(const fn of listeners)try{Promise.resolve(fn()).catch(()=>{})}catch{}
@@ -370,6 +378,9 @@ export function apply(ctx){
     const service=Object.freeze({
       version:1,
       snapshot(){return desk?.snapshot()??[]},
+      permission(project,role){
+        try{return !closed&&desk?readPermission(project,role):null}catch{return null}
+      },
       // The desk always checks the current bindings before returning candidates.
       candidates:()=>desk?.candidates()??[],
       approvals:()=>desk?.approvals()??[],
@@ -394,6 +405,7 @@ export function apply(ctx){
     const first=resources.onUpdate(()=>{if(!desk)wake()})
     const event=ctx.on('session/event',(session,e)=>{
       if(e.type==='turn/start'||e.type==='turn/end')wake()
+      if(['permission/preset','sandbox/mode','approval/policy'].includes(e.type)&&slots?.tracks(session?.id))desk?.changed()
       if(e.type==='approval/asked'||e.type==='approval/decided')desk?.interaction(session?.id)
     },{global:true})
     const off=ctx.reflect.provide('companyRoles',service)

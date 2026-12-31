@@ -24,6 +24,32 @@
 - 只有配置了 allowCreate、收到对应岗位的待核事项、设备允许创建且没有历史绑定时才尝试创建。先持久化唯一编号，回包不明时保留编号待核。每个设备、项目、岗位、工作区的组合只登记一次。切换工作区前必须核实原岗位退出。请保留 slots.sqlite 和 slots.pin。
 - 运行、排队、等待输入、绑定冲突、离线或权限变化均不产生可用候选。已有的冷会话不会被强行激活。轮次变化、岗位登记和资源变化唤醒重新核对。每 30 秒补查本机状态，无模型调用。停用先撤回名册并核实在途，再卸载，保留原会话和登记记录。
 
+## 新建会话的权限
+
+未配置的岗位保持只读。机主可在现有 `company-roles` 插件配置中按项目和岗位指定创建策略。下例中的协调岗沿用 DSH 为新会话设置的默认权限，复核岗固定只读。
+
+```yaml
+- insert:
+    - id: company-roles
+      name: '@elfgzp/dsh-company-roles'
+      config:
+        permissionPolicy:
+          - project: Demo
+            role: Coordinator
+            mode: inherit
+          - project: Demo
+            role: Reviewer
+            mode: read-only
+```
+
+每对项目和岗位只能配置一次。配置只接受 `inherit` 和 `read-only`，最多 128 项。机主应先核对宿主默认预设的沙箱与审批范围。任务和名册不能指定权限。选择继承时，插件让 DSH 在新建时应用默认值，不调用权限写入接口。创建期间权限变化、出现排队或审批、无法核对宿主默认值时暂停登记，保留已分配的编号待核实。
+
+更改创建策略或宿主默认值不会改写原有会话。需要调整已有会话时，请机主先暂停该岗接单，核实原会话、工作区、待结算记录，确认没有在途、排队、待审批和未撤销的执行许可。再在该会话的 DSH 权限选择器里明确选择目标预设。宿主启用命令时，也可用 `/permission` 查看当前预设和选项，用 `/permission read-only` 切回只读。修改后重新查询并核对，确认符合该岗用途再恢复接单。
+
+在已连接的宿主中调用 `ctx.companyRoles.permission('Demo', 'Coordinator')`，例如返回 `{mode:'inherit',preset:'workspace-write',sandbox:'workspace-write',approval:'ask'}`。`mode` 仅表示下次新建的策略，其余三项来自当前登记会话。离线、归属不唯一、预设无法解析或尚未完成登记时返回 `null`。查询不会激活会话。DSH 0.4.0-rc.2 在 `agent/created` 时固定 `permissionPresets.defaultPreset`，插件用 `current(session)` 和 `resolve(preset)` 回读实际预设和配置。
+
+可写会话保留机主选择，但在只读岗位检查中显示权限冲突。只有实际预设和沙箱均为 `read-only` 时，才可通过只读候选和成员席位检查。更改权限不会签发任务，也不会自动处理审批。
+
 ## 自动登记专用工作区
 
 首次安装也可以只放 `enroll.json`，私有目录和文件分别使用 0700、0600 权限。已有人工名册优先。示例中的摘要要换成宿主核验通过的完整发布摘要。

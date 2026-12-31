@@ -50,8 +50,8 @@ function fixture(t) {
       resolveAgent: forbidden, prompt: forbidden, selectModel: forbidden
     }
   }
-  f.open = (deviceId = 'local') => {
-    const store = openSlots(ctx, { dir, deviceId })
+  f.open = (deviceId = 'local', permissionPolicy) => {
+    const store = openSlots(ctx, { dir, deviceId, permissionPolicy })
     opens.push(store)
     return store
   }
@@ -292,4 +292,120 @@ test('passive slot verification never enrolls an explicit id or allocates a sess
   }
   assert.deepEqual(await slots.resolve(role),{state:'unbound',created:false})
   assert.deepEqual(f.calls,{create:[],rename:[],set:[],unexpected:0})
+})
+
+const inherited = { project: role.project, role: role.role, mode: 'inherit' }
+function permissionHost(f) {
+  f.ctx.permissionPresets.defaultPreset = 'workspace-write'
+  f.ctx.permissionPresets.resolve = preset => {
+    if (!['workspace-write','read-only'].includes(preset)) throw Error('unknown')
+    return { sandbox:preset, approval:'ask' }
+  }
+  const original = f.ctx.sessionController.create
+  f.ctx.sessionController.create = async input => {
+    const reply = await original(input)
+    f.agents.get(reply.sessionId).session.preset = f.ctx.permissionPresets.defaultPreset
+    return reply
+  }
+}
+
+test('a host default belongs to a new session of the exact opted-in position only', async t => {
+  const f = fixture(t)
+  permissionHost(f)
+  const policy = [{...inherited}, {...inherited,role:'observer',mode:'read-only'}]
+  const slots = f.open('local',policy)
+  policy[0].mode = 'read-only'
+  const created = await slots.resolve(create)
+  assert.equal(created.created,true)
+  assert.equal(f.calls.set.length,0)
+  assert.equal(f.agents.get(created.sessionId).session.preset,'workspace-write')
+  assert.notEqual(created.state,'idle')
+  assert.deepEqual(slots.permission(role),{
+    mode:'inherit',preset:'workspace-write',sandbox:'workspace-write',approval:'ask'
+  })
+  for (const changed of [{role:'observer'},{project:'another'}]) {
+    const input = {...create,...changed}
+    const fixed = await slots.resolve(input)
+    assert.equal(fixed.state,'idle')
+    assert.deepEqual(slots.permission(input),{mode:'read-only',preset:'read-only',sandbox:'read-only',approval:'ask'})
+  }
+  assert.equal(f.calls.set.length,2)
+  slots.close()
+  const reopened = f.open()
+  assert.notEqual((await reopened.resolve(create)).state,'idle')
+  assert.equal(reopened.permission(role).preset,'workspace-write')
+  assert.equal(f.calls.set.length,2)
+  assert.equal(f.calls.create.length,3)
+})
+
+test('inherit does not require a read-only setter and never falls back to writing permissions', async t => {
+  for (const mode of ['ok','missing','overridden','approval','changed']) {
+    const f = fixture(t)
+    permissionHost(f)
+    const presets = f.ctx.permissionPresets
+    delete presets.set
+    if (mode==='missing') delete presets.defaultPreset
+    if (mode==='overridden') f.beforeCreate=()=>{presets.defaultPreset='read-only'}
+    if (mode==='approval') f.duringState=()=>{f.agents.get(f.calls.create[0].sessionId).state.pendingInput=['approval']}
+    if (mode==='changed') f.beforeRename=()=>{f.agents.get(f.calls.create[0].sessionId).session.preset='read-only'}
+    const slots = f.open('local',[inherited])
+    const result = await slots.resolve(create)
+    if (mode==='missing') assert.equal(f.calls.create.length,0)
+    if (mode==='ok') assert.equal(slots.permission(role).preset,'workspace-write')
+    else {
+      assert.equal(result.state,'uncertain')
+      assert.equal(slots.permission(role),null)
+      assert.equal((await slots.resolve(create)).state,'uncertain')
+    }
+    assert.equal(f.calls.set.length,0)
+  }
+})
+
+test('an owner change while checking a fresh session is never overwritten by fixed read-only', async t => {
+  const f = fixture(t)
+  permissionHost(f)
+  f.duringState=()=>{f.agents.get(f.calls.create[0].sessionId).session.preset='read-only'}
+  const slots = f.open()
+  assert.equal((await slots.resolve(create)).state,'uncertain')
+  assert.deepEqual(f.calls.set,[])
+  assert.deepEqual(f.calls.rename,[])
+})
+
+test('a Cordis service wrapper may change identity without changing its underlying preset',async t=>{
+  for (const inherit of [true,false]) {
+    const f=fixture(t)
+    permissionHost(f)
+    const service=f.ctx.permissionPresets
+    Object.defineProperty(f.ctx,'permissionPresets',{get:()=>new Proxy(service,{})})
+    const slots=f.open('local',inherit?[inherited]:[])
+    const result=await slots.resolve(create)
+    assert.equal(slots.permission(role)?.preset,inherit?'workspace-write':'read-only')
+    assert.equal(result.state,inherit?'conflict':'idle')
+    assert.equal(f.calls.set.length,inherit?0:1)
+  }
+})
+
+test('a preset already changed by an owner before create replies is never reset',async t=>{
+  const f=fixture(t)
+  permissionHost(f)
+  const original=f.ctx.sessionController.create
+  f.ctx.sessionController.create=async input=>{
+    const reply=await original(input)
+    f.agents.get(reply.sessionId).session.preset='owner-choice'
+    return reply
+  }
+  assert.equal((await f.open().resolve(create)).state,'uncertain')
+  assert.equal(f.calls.set.length,0)
+})
+
+test('invalid, ambiguous or per-card permission overrides cannot authorize inheritance', async t => {
+  const f = fixture(t)
+  for (const bad of [null, {}, [null], [inherited,inherited], [{...inherited,mode:'all'}],
+    [{...inherited,role:' '}], [{...inherited,extra:true}], [{...inherited,project:undefined}]]) {
+    assert.throws(()=>f.open('local',bad))
+  }
+  const slots = f.open()
+  assert.equal((await slots.resolve({...create,permissionPolicy:[inherited]})).state,'conflict')
+  assert.equal((await slots.resolve({...create,mode:'inherit'})).state,'conflict')
+  assert.equal(f.calls.create.length,0)
 })

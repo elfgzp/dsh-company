@@ -63,7 +63,7 @@ function fixture(t){
    effect(fn){disposers.push(fn())},on(){return ()=>{}},reflect:{provide(){return ()=>{}}}}
  return {dir,device,request,host,created,spaces,grant,file,registry:host.workspaceRegistry,
    directory:join(dir,'workspaces',createHash('sha256').update(JSON.stringify(['Demo','Reviewer'])).digest('hex')),
-   start:()=>apply(host),stop:()=>disposers.pop()(),listeners,emit:()=>{for(const fn of listeners)fn()},
+   start:config=>apply(host,config),stop:()=>disposers.pop()(),listeners,emit:()=>{for(const fn of listeners)fn()},
    enroll:(obj=request,mode=0o600)=>writeFileSync(grant,JSON.stringify(obj),{mode})}
 }
 async function expectFile(file){
@@ -605,4 +605,43 @@ test('companyRoles v1 memberSeat uses a carried idle seat without waking, assign
  assert.deepEqual(f.pins(),before)
  f.stop()
  assert.equal(await check(),null)
+})
+
+test('host policy changes never rewrite an enrolled session or make a writable session eligible',async t=>{
+ const f=await previous(t)
+ const {project,role}=f.bindings[0],id=f.spaces[0].sessionIds[0]
+ const agent=f.agents.get(id),before=f.pins()
+ let notify
+ f.host.on=(event,fn)=>{if(event==='session/event')notify=fn;return ()=>{}}
+ f.host.permissionPresets.defaultPreset='workspace-write'
+ f.host.permissionPresets.resolve=preset=>({sandbox:preset,approval:'ask'})
+ f.host.permissionPresets.current=session=>session.preset??'read-only'
+ f.start({permissionPolicy:[{project,role,mode:'inherit'}]})
+ await f.service.refresh()
+ const current=()=>f.service.permission(project,role)
+ assert.deepEqual(current(),{mode:'inherit',preset:'read-only',sandbox:'read-only',approval:'ask'})
+ assert.equal(f.service.permission(project,'not registered'),null)
+ const pick=f.service.candidates().find(row=>row.role===role)
+ assert.ok(pick)
+ agent.session.preset='workspace-write'
+ notify(agent.session,{type:'permission/preset'})
+ assert.equal(f.service.candidates().some(row=>row.role===role),false)
+ await f.service.refresh()
+ assert.equal(await f.service.verify(pick),false)
+ assert.deepEqual(current(),{mode:'inherit',preset:'workspace-write',sandbox:'workspace-write',approval:'ask'})
+ assert.equal(await f.service.memberSeat(project,role),null)
+ agent.session.preset='read-only'
+ notify(agent.session,{type:'sandbox/mode'})
+ await f.service.refresh()
+ assert.equal(await f.service.verify(pick),true)
+ f.host.sessionController.state=async({sessionId})=>({active:true,sessionId,running:true,queue:[],pendingInput:['approval'],cursor:4})
+ await f.service.refresh()
+ assert.equal(f.service.approvals().length,2)
+ assert.equal(f.service.candidates().length,0)
+ assert.equal(current().preset,'read-only')
+ f.agents.delete(id)
+ assert.equal(current(),null)
+ assert.deepEqual(f.pins(),before)
+ f.stop()
+ assert.equal(current(),null)
 })
