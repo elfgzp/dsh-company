@@ -39,6 +39,13 @@ export function apply(ctx) {
     openCompany, deriveProjects, classifyMessage, renderOwnerQuestion, planRecovery,
     registerView: workspace.registerView, flowSummary: options => binding?.feed.snapshot(options) ?? null
   })
+  let tasks
+  ctx.inject?.(['positionTasks'], child => {
+    const source = child.positionTasks
+    if (source?.version !== 1) return
+    tasks = source
+    return () => { if (tasks === source) tasks = undefined }
+  })
   ctx.inject?.(['flowboardSources'], child => {
     const source = child.flowboardSources
     if (!source?.subscribeState || !source.getStateSummary) return
@@ -60,7 +67,7 @@ export function apply(ctx) {
     const summary = service.flowSummary()
     return renderBoard({ ...data, flowCount: summary?.flows.length,
       flowWaiting: summary?.flows.filter(row => row.status === 'waiting_human').length,
-      flowMissing: summary?.flows.filter(row => row.missingReport).length })
+      flowMissing: summary?.flows.filter(row => row.missingReport).length }, tasks)
   }
   ctx.effect(() => ctx.reflect.provide(provide, service), 'company: policies')
   ctx.effect(() => ctx.webServer.register(boardRoute(workspace, render, ctx.connection)),

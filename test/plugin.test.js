@@ -73,3 +73,30 @@ test('subscribers reconcile disconnected flows and expose only fixed failure typ
   assert.deepEqual(changes,[1,2,null])
   assert.equal(typeof s.observeSession,'function')
 })
+
+test('personal task filter follows the original board and disappears on detach', async () => {
+  let attach, service, route
+  plugin.apply({
+    effect(fn){fn()},
+    inject([name],fn){if(name==='positionTasks') attach=fn},
+    reflect:{provide(k,v){service=v}}, webServer:{register(r){route=r}}
+  })
+  const card={project:'P',role:'Dev',owner:'<A>',status:'blocked',sessionId:'private-id'}
+  service.registerView(()=>({cards:[card]}))
+  const read=async()=>{
+    const res={setHeader(){},end(body){this.body=body}}
+    await route.handler({method:'GET'},res,{principal:{kind:'owner'}})
+    assert.equal(res.statusCode,200)
+    return res.body
+  }
+  const off=attach({positionTasks:{version:1,groups:rows=>{
+    assert.deepEqual(Object.keys(rows[0]).sort(),['owner','project','role'])
+    return [[0]]
+  }}})
+  assert.match(await read(),/P · Dev · &lt;A&gt;（1）/)
+  assert.doesNotMatch((await read()).match(/<select id="assignment"[^]*?<\/select>/)[0],/private-id/)
+  off()
+  assert.doesNotMatch(await read(),/id="assignment"/)
+  attach({positionTasks:{version:1,groups(){throw Error('offline')}}})
+  assert.doesNotMatch(await read(),/id="assignment"/)
+})
