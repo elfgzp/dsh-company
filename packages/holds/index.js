@@ -314,5 +314,6 @@ export function openHolds(path, {now=Date.now}={}) {
     if (!closed) db.close()
     closed = true
   }
-  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,wasSettledForRetry,settleForRetry,releaseUnstarted,close})
+  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,wasSettledForRetry,settleForRetry,releaseUnstarted,close,
+    providerRequestReplayFence:1})
 }
