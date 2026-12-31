@@ -82,6 +82,9 @@ export function openHolds(path, {now=Date.now}={}) {
       fingerprint TEXT NOT NULL REFERENCES holds(fingerprint),
       pool TEXT NOT NULL, window TEXT NOT NULL, unit TEXT NOT NULL, cost TEXT NOT NULL,
       PRIMARY KEY (pool,window,fingerprint)
+    );
+    CREATE TABLE IF NOT EXISTS hold_settlement (
+      fingerprint TEXT PRIMARY KEY REFERENCES holds(fingerprint), proof TEXT NOT NULL, evidence TEXT NOT NULL
     )`)
   const find = db.prepare('SELECT fingerprint,salt,settled FROM holds WHERE fingerprint=?')
   const basis = db.prepare('SELECT * FROM hold_basis WHERE fingerprint=?')
@@ -93,6 +96,8 @@ export function openHolds(path, {now=Date.now}={}) {
     WHERE NOT EXISTS (SELECT 1 FROM holds WHERE (card=:card AND version>=:version)
       OR (operation=:operation AND (epoch>=:epoch OR card<>:card OR domain<>:domain)))`)
   const release = db.prepare('UPDATE holds SET settled=1 WHERE fingerprint=? AND settled=0')
+  const saveSettlement = db.prepare('INSERT INTO hold_settlement VALUES (?,?,?)')
+  const readSettlement = db.prepare('SELECT proof,evidence FROM hold_settlement WHERE fingerprint=?')
   const charge = db.prepare('INSERT INTO costs VALUES (?,?,?,?,?)')
   const costs = db.prepare('SELECT cost,unit FROM costs JOIN holds USING(fingerprint) WHERE pool=? AND window=? AND settled=0')
   let closed = false, writing = false
@@ -200,9 +205,53 @@ export function openHolds(path, {now=Date.now}={}) {
       return release.run(row.fingerprint).changes===1
     } catch { return false }
   }
+  // Confirm and preserve the same settlement atomically. A subsequent
+  // consumer can finish its own commit after reopening both processes.
+  // Older releases with no proof row cannot be claimed retrospectively.
+  function settlementProof(proof) {
+    if(!exact(proof,['writerStopped','reconciled','accountedAt','evidence'])||
+       proof.writerStopped!==true||proof.reconciled!==true||!positive(proof.accountedAt)||
+       typeof proof.evidence!=='string'||!/^[a-f0-9]{64}$/.test(proof.evidence))return null
+    return digest([proof.accountedAt,proof.evidence])
+  }
+  function isSettled(command,proof) {
+    try {
+      if(closed||writing)return false
+      const fingerprint=identity(command,true),proofHash=settlementProof(proof)
+      if(!fingerprint||!proofHash)return false
+      const row=find.get(fingerprint)
+      return row?.settled===1&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.proof===proofHash
+    }catch{return false}
+  }
+  function wasSettled(command,evidence) {
+    try {
+      if(closed||writing||typeof evidence!=='string'||!/^[a-f0-9]{64}$/.test(evidence))return false
+      const fingerprint=identity(command,true)
+      if(!fingerprint)return false
+      const row=find.get(fingerprint)
+      return row?.settled===1&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.evidence===evidence
+    }catch{return false}
+  }
+  function settleWithProof(command,proof) {
+    if(closed||writing)return false
+    try {
+      const fingerprint=identity(command,true),proofHash=settlementProof(proof)
+      if(!fingerprint||!proofHash)return false
+      writing=true
+      db.exec('BEGIN IMMEDIATE')
+      const row=find.get(fingerprint),first=basis.get(fingerprint),at=now()
+      if(!row||command.reservationId!==ticket(row)||!first||!time(at)||proof.accountedAt<=first.issued||proof.accountedAt>at)return false
+      if(row.settled)return readSettlement.get(fingerprint)?.proof===proofHash
+      if(release.run(fingerprint).changes!==1)return false
+      saveSettlement.run(fingerprint,proofHash,proof.evidence)
+      db.exec('COMMIT')
+      return true
+    }catch{return false}
+    finally{try{if(db.isTransaction)db.exec('ROLLBACK')}finally{writing=false}}
+  }
   function close() {
     if (!closed) db.close()
     closed = true
   }
-  return Object.freeze({reserve,recover,isHeld,reserved,settle,close})
+  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,close})
 }

@@ -50,6 +50,8 @@ const cached = {
 
 运行 `node --test test/holds.test.js` 验证并发连接、重启、跨设备共享、多窗口回滚、保留额和核销。
 
+如果接收方必须在预算服务重启后补写完成回执，使用 `settleWithProof(command, { writerStopped, reconciled, accountedAt, evidence })`。`evidence` 是调用方对已核实停写证明计算的 64 位小写十六进制摘要。账本在同一个事务中释放预占并记下证据。重开账本后，`wasSettled(command, evidence)` 核对命令和摘要，`isSettled(command, proof)` 还核对结算时间。无证据记录的旧核销无法补签。新用例覆盖两次打开、证据冲突及旧记录。
+
 ## 按窗口估算基础成本
 
 `@elfgzp/dsh-company/budget/estimate` 导出 `estimateWindows(windows, multiplier)`。每个窗口提供 windowId、unit、total、reserved 和 baseCosts。调用方先核实订阅、路线和结算批次，确保每个窗口都来自同一批已结算的任务。缺样本或混用已乘倍率的费用时不要报价。

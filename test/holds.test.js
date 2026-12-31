@@ -17,6 +17,43 @@ const request = (n = 1, cost = 4) => ({
 const capacity = () => ['hour','week'].map(windowId => ({
   windowId, unit:'points', remaining:10, reserved:1, sampledAt:90, validUntil:160
 }))
+
+test('a release and its exact evidence digest survive closing both ledger connections', t => {
+  const dir=mkdtempSync(join(tmpdir(),'settled-node-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const path=join(dir,'holds.db')
+  let at=100
+  const before=book(t,path,()=>at)
+  const {confirmed,...command}=before.reserve(request(),capacity())
+  const stop={...proof,evidence:'0'.repeat(64)}
+  assert.equal(before.isSettled(command,stop),false)
+  assert.equal(before.wasSettled(command,stop.evidence),false)
+  assert.equal(before.settleWithProof(command,stop),false)
+  at=101
+  assert.equal(before.settleWithProof(command,stop),true)
+  assert.equal(before.reserved(pool,'week','points'),0)
+  before.close()
+  const after=book(t,path,()=>at)
+  assert.equal(after.isSettled(command,stop),true)
+  assert.equal(after.wasSettled(command,stop.evidence),true)
+  assert.equal(after.wasSettled({...command,reservationId:'different'},stop.evidence),false)
+  assert.equal(after.wasSettled(command,'a'.repeat(64)),false)
+  assert.equal(after.settleWithProof(command,{...stop,accountedAt:100}),false)
+  assert.equal(after.settleWithProof({...command,deviceId:'other'},stop),false)
+  assert.equal(after.settleWithProof(command,stop),true)
+  assert.equal(after.reserved(pool,'week','points'),0)
+})
+
+test('a historical release without an evidence row cannot sign a replay', t => {
+  let at=100
+  const db=book(t,':memory:',()=>at)
+  const {confirmed,...command}=db.reserve(request(),capacity())
+  at=101
+  assert.equal(db.settle(command,proof),true)
+  const stop={...proof,evidence:'a'.repeat(64)}
+  assert.equal(db.wasSettled(command,stop.evidence),false)
+  assert.equal(db.settleWithProof(command,stop),false)
+})
 function book(t,path=':memory:',now=()=>100) {
   const db = openHolds(path,{now})
   t.after(()=>db.close())
