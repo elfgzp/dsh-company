@@ -111,6 +111,7 @@ export function openHolds(path, {now=Date.now}={}) {
   const saveUnstarted = db.prepare('INSERT INTO hold_unstarted VALUES (?,?,?,?,?,?)')
   const readUnstarted = db.prepare('SELECT evidence FROM hold_unstarted WHERE fingerprint=?')
   const markUnstarted = db.prepare('UPDATE holds SET settled=2,card=?,quote=? WHERE fingerprint=? AND settled=0')
+  const markRetry=db.prepare('UPDATE holds SET settled=3,card=?,quote=? WHERE fingerprint=? AND settled=0')
   const charge = db.prepare('INSERT INTO costs VALUES (?,?,?,?,?)')
   const costs = db.prepare('SELECT cost,unit FROM costs JOIN holds USING(fingerprint) WHERE pool=? AND window=? AND settled=0')
   let closed = false, writing = false
@@ -245,7 +246,21 @@ export function openHolds(path, {now=Date.now}={}) {
       return row?.settled===1&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.evidence===evidence
     }catch{return false}
   }
-  function settleWithProof(command,proof) {
+  function wasSettledForRetry(command,evidence) {
+    try {
+      if(closed||writing||typeof evidence!=='string'||!/^[a-f0-9]{64}$/.test(evidence)||!command?.runId?.startsWith('node:'))return false
+      const fingerprint=identity(command,true),row=fingerprint&&find.get(fingerprint)
+      return row?.settled===3&&command.reservationId===ticket(row)&&readSettlement.get(fingerprint)?.evidence===evidence
+    }catch{return false}
+  }
+  // The owner must independently verify the terminal failure and accounting.
+  // Only an owned node may vacate the per-card slot after an executed attempt.
+  function settleForRetry(command,proof) {
+    if(typeof command?.runId!=='string'||!command.runId.startsWith('node:'))return false
+    return settleProof(command,proof,true)
+  }
+  function settleWithProof(command,proof){return settleProof(command,proof,false)}
+  function settleProof(command,proof,retry) {
     if(closed||writing)return false
     try {
       const fingerprint=identity(command,true),proofHash=settlementProof(proof)
@@ -254,8 +269,11 @@ export function openHolds(path, {now=Date.now}={}) {
       db.exec('BEGIN IMMEDIATE')
       const row=find.get(fingerprint),first=basis.get(fingerprint),at=now()
       if(!row||command.reservationId!==ticket(row)||!first||!time(at)||proof.accountedAt<=first.issued||proof.accountedAt>at)return false
-      if(row.settled)return readSettlement.get(fingerprint)?.proof===proofHash
-      if(release.run(fingerprint).changes!==1)return false
+      if(row.settled)return row.settled===(retry?3:1)&&readSettlement.get(fingerprint)?.proof===proofHash
+      if(retry){
+        saveUnstarted.run(fingerprint,proof.evidence,digest(command.cardId),command.version,digest(command.poolId),quoteBinding(command.selection))
+        if(markRetry.run(digest(['retry-card',fingerprint]),digest(['retry-quote',fingerprint]),fingerprint).changes!==1)return false
+      }else if(release.run(fingerprint).changes!==1)return false
       saveSettlement.run(fingerprint,proofHash,proof.evidence)
       db.exec('COMMIT')
       return true
@@ -287,5 +305,5 @@ export function openHolds(path, {now=Date.now}={}) {
     if (!closed) db.close()
     closed = true
   }
-  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,releaseUnstarted,close})
+  return Object.freeze({reserve,recover,isHeld,reserved,settle,isSettled,wasSettled,settleWithProof,wasSettledForRetry,settleForRetry,releaseUnstarted,close})
 }

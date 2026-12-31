@@ -44,6 +44,39 @@ test('a release and its exact evidence digest survive closing both ledger connec
   assert.equal(after.reserved(pool,'week','points'),0)
 })
 
+test('one accounted node backoff permits a new route without replaying the original operation',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'reopen-backoff-'))
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const path=join(dir,'holds.db')
+ let at=100
+ const before=book(t,path,()=>at)
+ const job={...request(),runId:'node:original-operation'}
+ const {confirmed,...c}=before.reserve(job,capacity())
+ const retry={...job,operationId:'next-operation',runId:'node:next-operation',deviceId:'device-2',
+   sessionId:'another-session',poolId:'another-quote',validUntil:160,
+   selection:{...job.selection,quoteId:'another-quote',deviceId:'device-2',modelId:'fallback'}}
+ const stop={...proof,evidence:'2'.repeat(64)}
+ assert.equal(before.settleForRetry(c,stop),false)
+ at=102
+ assert.equal(before.reserve(retry,capacity()),null)
+ assert.equal(before.settleForRetry(c,stop),true)
+ assert.equal(before.reserved(pool,'week','points'),0)
+ before.close()
+ const after=book(t,path,()=>at)
+ assert.equal(after.wasSettledForRetry(c,stop.evidence),true)
+ assert.equal(after.wasSettled(c,stop.evidence),false)
+ assert.equal(after.isSettled(c,stop),false)
+ assert.equal(after.settleWithProof(c,stop),false)
+ assert.equal(after.settleForRetry({...c,reservationId:'incorrect'},stop),false)
+ assert.equal(after.settleForRetry(c,{...stop,evidence:'3'.repeat(64)}),false)
+ assert.equal(after.reserve(job,capacity()),null)
+ assert.equal(after.reserve({...retry,operationId:job.operationId},capacity()),null)
+ assert.equal(after.reserve({...retry,cardId:'another',poolId:job.poolId,selection:{...job.selection}},capacity()),null)
+ assert.equal(after.reserve(retry,capacity())?.confirmed,true)
+ assert.equal(after.settleForRetry(c,stop),true)
+ assert.equal(after.reserved(pool,'week','points'),4)
+})
+
 test('a historical release without an evidence row cannot sign a replay', t => {
   let at=100
   const db=book(t,':memory:',()=>at)
