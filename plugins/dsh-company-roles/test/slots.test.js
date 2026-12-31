@@ -319,7 +319,8 @@ test('a host default belongs to a new session of the exact opted-in position onl
   assert.equal(created.created,true)
   assert.equal(f.calls.set.length,0)
   assert.equal(f.agents.get(created.sessionId).session.preset,'workspace-write')
-  assert.notEqual(created.state,'idle')
+  assert.equal(created.state,'idle')
+  assert.equal(created.readOnly,false)
   assert.deepEqual(slots.permission(role),{
     mode:'inherit',preset:'workspace-write',sandbox:'workspace-write',approval:'ask'
   })
@@ -380,7 +381,8 @@ test('a Cordis service wrapper may change identity without changing its underlyi
     const slots=f.open('local',inherit?[inherited]:[])
     const result=await slots.resolve(create)
     assert.equal(slots.permission(role)?.preset,inherit?'workspace-write':'read-only')
-    assert.equal(result.state,inherit?'conflict':'idle')
+    assert.equal(result.state,'idle')
+    if (inherit) assert.equal(result.readOnly,false)
     assert.equal(f.calls.set.length,inherit?0:1)
   }
 })
@@ -408,4 +410,32 @@ test('invalid, ambiguous or per-card permission overrides cannot authorize inher
   assert.equal((await slots.resolve({...create,permissionPolicy:[inherited]})).state,'conflict')
   assert.equal((await slots.resolve({...create,mode:'inherit'})).state,'conflict')
   assert.equal(f.calls.create.length,0)
+})
+
+test('host readiness under an inherited preset survives restart, busy work and approvals without a new grant',async t=>{
+  const f=fixture(t)
+  permissionHost(f)
+  const first=f.open('local',[inherited])
+  const {sessionId}=await first.resolve(create)
+  first.close()
+  const slots=f.open('local',[inherited]), a=f.agents.get(sessionId)
+  f.ctx.permissionPresets.defaultPreset='read-only'
+  const ready={state:'idle',readOnly:false,created:false,sessionId}
+  assert.deepEqual(await slots.resolve(role),ready)
+  a.inbox.nextTurn.push({})
+  assert.deepEqual(await slots.resolve(role),{...ready,state:'busy'})
+  a.status='running'
+  a.state={...a.state,pendingInput:['approval'],running:true,cursor:19}
+  assert.deepEqual(await slots.resolve(role),{...ready,state:'approval',cursor:19})
+  a.status='idle'
+  a.inbox.nextTurn=[]
+  a.state={...a.state,pendingInput:[],running:false}
+  f.duringState=()=>{a.session.preset='read-only'}
+  assert.equal((await slots.resolve(role)).state,'uncertain')
+  f.duringState=null
+  assert.equal((await slots.resolve(role)).state,'idle')
+  a.session.preset='custom'
+  assert.equal((await slots.resolve(role)).state,'uncertain')
+  assert.equal(f.calls.set.length,0)
+  assert.equal(f.calls.create.length,1)
 })

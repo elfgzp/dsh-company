@@ -3,6 +3,9 @@
 import {isDeepStrictEqual as same} from 'node:util'
 const text=s=>typeof s==='string'&&s.trim()===s&&s.length>0&&s.length<=160&&!/[\u0000-\u001f]/.test(s)
 const key=(project,role)=>JSON.stringify([project,role])
+// Older slots expose only read-only sessions. An inherited slot explicitly
+// reports false when available to its owner but ineligible for this receiver.
+const readOnlyIdle=slot=>slot.state==='idle'&&(slot.readOnly===undefined||slot.readOnly===true)
 // A verified successor is still only a nomination. It must not inherit a
 // delay from the prior review, or let that review defer a newer proposal.
 const stage=({project,id,version,status,role,release,handoffVersion})=>JSON.stringify([project,id,version,status,role,release,handoffVersion])
@@ -117,7 +120,12 @@ export function openDesk({resources,slots,deviceId,bindings}){
         const slot=results[index]
         if(text(slot.sessionId)&&['idle','busy','approval'].includes(slot.state))sessions.add(slot.sessionId)
         const approval=slot.state==='approval'
-        next.push({project,role,state:slot.state,count:items.length,head:approval?null:first?.id??null})
+        // Some consumers use an idle snapshot to revalidate a yielded
+        // candidate. Do not expose a writable host as an idle business seat.
+        const restricted=slot.state==='idle'&&!readOnlyIdle(slot)
+        next.push({project,role,state:restricted?'permission':slot.state,count:items.length,
+          head:approval||restricted?null:first?.id??null,
+          ...(restricted?{hostState:slot.state,readOnly:false}:{})})
         // Approval belongs to the position. Never attach its identity to
         // a card, or expose its route as an execution candidate.
         if(approval&&slot.created===false&&text(slot.sessionId)&&text(spec?.workspaceId)&&
@@ -125,7 +133,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
           prompts.push({release:items[0].release,project,role,deviceId,workspaceId:spec.workspaceId,
             sessionId:slot.sessionId,cursor:slot.cursor})
         }
-        if(first&&slot.state==='idle'&&text(slot.sessionId)&&text(spec?.workspaceId)){
+        if(first&&readOnlyIdle(slot)&&text(slot.sessionId)&&text(spec?.workspaceId)){
           const {release,id,status,version,handoffVersion}=first
           offers.push({release,id,version,...(handoffVersion?{handoffVersion}:{}),status,project,role,deviceId,workspaceId:spec.workspaceId,sessionId:slot.sessionId})
         }
@@ -208,7 +216,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
       const {workspaceId}=before.spec
       // Never pass a session id: it could register a missing manual slot.
       const slot=await slots.resolve({project,role,workspaceId,allowCreate:false},{passive:true})
-      if(slot.state!=='idle'||slot.created!==false||!text(slot.sessionId)||
+      if(!readOnlyIdle(slot)||slot.created!==false||!text(slot.sessionId)||
         !same(before,available(slot.sessionId)))return null
       return {project,role,deviceId,workspaceId,sessionId:slot.sessionId}
     }catch{return null}
@@ -219,7 +227,7 @@ export function openDesk({resources,slots,deviceId,bindings}){
       if(!pick||!current())return false
       const {project,role,workspaceId}=pick
       const ref=await slots.resolve({project,role,workspaceId,allowCreate:false})
-      return ref.state==='idle'&&ref.sessionId===pick.sessionId&&current()&&ready.some(item=>exact(pick,item))
+      return readOnlyIdle(ref)&&ref.sessionId===pick.sessionId&&current()&&ready.some(item=>exact(pick,item))
     }catch{return false}
   }
   async function verifyApproval(input){

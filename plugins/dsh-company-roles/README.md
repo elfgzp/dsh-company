@@ -48,7 +48,9 @@
 
 在已连接的宿主中调用 `ctx.companyRoles.permission('Demo', 'Coordinator')`，例如返回 `{mode:'inherit',preset:'workspace-write',sandbox:'workspace-write',approval:'ask'}`。`mode` 仅表示下次新建的策略，其余三项来自当前登记会话。离线、归属不唯一、预设无法解析或尚未完成登记时返回 `null`。查询不会激活会话。DSH 0.4.0-rc.2 在 `agent/created` 时固定 `permissionPresets.defaultPreset`，插件用 `current(session)` 和 `resolve(preset)` 回读实际预设和配置。
 
-可写会话保留机主选择，但在只读岗位检查中显示权限冲突。只有实际预设和沙箱均为 `read-only` 时，才可通过只读候选和成员席位检查。更改权限不会签发任务，也不会自动处理审批。
+选择 `inherit` 后，原有和新建的岗位会话都保留机主选定的实际权限。用 `await ctx.companyRoles.probe('Demo', 'Coordinator')` 查询宿主状态。可写会话也能返回 `idle`、`busy` 或 `approval`。权限在检查中发生变化或无法核实时返回 `uncertain`，稍后重查。未配置继承的岗位仍按固定只读策略核验。
+
+只有实际预设和沙箱均为 `read-only` 时，才可通过只读候选和成员席位检查。宿主空闲但权限不匹配时，岗位工作队列的 `snapshot()` 返回 `{state:'permission',hostState:'idle',readOnly:false,head:null}` 及岗位和数量。此时 `candidates()` 不提供该岗，`offer()` 和 `memberSeat()` 返回 `null`，旧候选也无法通过实时复核。更改权限不会签发任务，也不会自动处理审批。
 
 ## 自动登记专用工作区
 
@@ -79,7 +81,7 @@
 
 工作台显示“岗位会话待审批”时，点岗位组或卡片详情中的“查看岗位审批”。在 DSH 原会话底部核对请求和影响，再决定如何处理。同一岗位只提醒一次，无需逐张审批。看板只负责定位，不能批准操作、重发提示或激活离线会话。入口失效时请刷新快照。
 
-- 已登记的只读会话需要宿主返回 `active: true` 和含 `approval` 的 `pendingInput`。普通运行、排队和提问只显示忙碌。跟进状态为 `approval` 时，`head` 为空，该岗不产生开工候选。
+- 已登记会话需要宿主返回 `active: true` 和含 `approval` 的 `pendingInput`。普通运行、排队和提问只显示忙碌。跟进状态为 `approval` 时，`head` 为空，该岗不产生开工候选。
 - 宿主用 `approvals()` 读取每岗一条的 `{release,project,role,deviceId,workspaceId,sessionId,cursor}`。只给看板显示岗位名称和短期引用。点击时调用 `await verifyApproval(pick)` 重新核对原绑定、最新游标及待处理状态。不要用 `verify()` 或工作签收入口处理审批。
 - `approval/asked` 和 `approval/decided` 触发合并复查，延迟 120 毫秒让宿主登记请求。网关单独撤销请求时可能没有回合事件。只要还有待审批岗位，插件就用一个共享计时器，每隔 2 秒只复查这些会话，全部解除后停止。检查不调用模型。审批结束后，工具仍在运行或有排队输入时继续让位。`turn/end` 触发岗位复核，另有 30 秒定期复查。审批结果不授予工单执行权限。
 

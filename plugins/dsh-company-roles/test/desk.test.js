@@ -16,6 +16,29 @@ function fixture(t){
  t.after(()=>state.desk.close())
  return state
 }
+test('a host-ready writable seat is never a candidate, including a signed successor and a passive member check',async t=>{
+ let rows=[{...one,handoffVersion:2}],readOnly=true
+ const desk=openDesk({deviceId:'host',bindings:()=>[slot],
+  resources:{demand:()=>({release,rows}),onUpdate:()=>()=>{}},
+  slots:{resolve:async()=>({state:'idle',sessionId:'seat',created:false,readOnly})}})
+ t.after(()=>desk.close())
+ await desk.refresh()
+ const [prior]=desk.candidates()
+ assert.equal(await desk.verify(prior),true)
+ readOnly=false
+ assert.equal(await desk.verify(prior),false)
+ await desk.refresh()
+ assert.equal(await desk.probe(slot.project,slot.role),'idle')
+ assert.equal(desk.snapshot()[0].hostState,'idle')
+ assert.equal(desk.snapshot()[0].state,'permission')
+ assert.equal(desk.snapshot()[0].head,null)
+ assert.deepEqual(desk.candidates(),[])
+ assert.equal(await desk.offer(prior),null)
+ rows=[]
+ await desk.refresh({passive:true})
+ assert.equal(await desk.memberSeat(slot.project,slot.role),null)
+})
+
 test('a shared position only nominates the highest priority item, preserving the execution vacancy',async t=>{
  const f=fixture(t)
  f.rows=[{...one,title:'redacted',prompt:'redacted'},{...one,id:'b',priority:140},{...one,id:'c',priority:150,needsOwner:true}]

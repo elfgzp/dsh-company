@@ -120,8 +120,14 @@ export async function bounded(fn, ms) {
 
 // Read both the live inbox and the controller. No implicit activation, queue
 // mutation or model request. An idle sample is not permission to dispatch.
-async function inspect(ctx, spec, id, current, preparing = false) {
+async function inspect(ctx, spec, id, current, { preparing = false, inherit = false } = {}) {
   const agent = ctx.agents.get(id), session = agent?.session
+  let permission
+  // A host can be idle without satisfying the business receiver's read-only
+  // contract. Preserve that distinction for the desk and passive probes.
+  function observed(state) {
+    return permission && permission.preset !== 'read-only' ? { state, readOnly:false } : { state }
+  }
   function local() {
     current()
     const mismatch = placement(ctx, spec.workspaceId, id)
@@ -129,8 +135,16 @@ async function inspect(ctx, spec, id, current, preparing = false) {
     if (!agent) return 'offline'
     if (ctx.agents.get(id) !== agent || agent.session !== session) return 'uncertain'
     if (agent.id !== id || session?.id !== id) return 'conflict'
-    if (!preparing && (ctx.permissionPresets.current(session) !== 'read-only' ||
-        ctx.permissionPresets.resolve('read-only')?.sandbox !== 'read-only')) return 'conflict'
+    if (!preparing) {
+      const presets = ctx.permissionPresets, preset = presets.current(session)
+      if (inherit) {
+        const info = presetInfo(presets, preset)
+        if (permission && (permission.preset !== preset || permission.sandbox !== info.sandbox ||
+            permission.approval !== info.approval)) return 'uncertain'
+        permission = info
+      } else if (preset !== 'read-only') return 'conflict'
+      if (preset === 'read-only' && (permission ?? presets.resolve(preset))?.sandbox !== 'read-only') return 'conflict'
+    }
     const { nextTurn, nextStep } = agent.inbox ?? {}
     if (!Array.isArray(nextTurn) || !Array.isArray(nextStep)) return 'uncertain'
     if (agent.status === 'running' || nextTurn.length || nextStep.length) return 'busy'
@@ -139,21 +153,22 @@ async function inspect(ctx, spec, id, current, preparing = false) {
   const initial = local()
   // A tool awaiting a human decision still has a running agent. Only the
   // controller can distinguish that wait from ordinary work or a question.
-  if (initial && (preparing || initial !== 'busy')) return initial
+  if (initial && (preparing || initial !== 'busy')) return { state:initial }
   const state = await bounded(signal => ctx.sessionController.state({ sessionId: id }, signal), 2000)
   const changed = local()
-  if (changed && changed !== 'busy') return changed
-  if (state?.sessionId !== undefined && state.sessionId !== id) return 'conflict'
-  if (state?.active === false) return 'offline'
+  if (changed && changed !== 'busy') return { state:changed }
+  if (state?.sessionId !== undefined && state.sessionId !== id) return { state:'conflict' }
+  if (state?.active === false) return { state:'offline' }
   if (state?.active !== true || !Number.isSafeInteger(state.cursor) || state.cursor < 0 ||
-      !Array.isArray(state.queue) || !Array.isArray(state.pendingInput)) return 'uncertain'
+      !Array.isArray(state.queue) || !Array.isArray(state.pendingInput)) return { state:'uncertain' }
   if (!preparing && typeof state.running === 'boolean' && state.pendingInput.includes('approval')) {
-    if (session.seq !== undefined && session.seq - 1 !== state.cursor) return 'uncertain'
-    return { state: 'approval', cursor: state.cursor }
+    if (session.seq !== undefined && session.seq - 1 !== state.cursor) return { state:'uncertain' }
+    return { ...observed('approval'), cursor: state.cursor }
   }
-  if (initial === 'busy' || changed === 'busy' || state.running === true || state.queue.length || state.pendingInput.length) return 'busy'
-  if (state.running !== false) return 'uncertain'
-  return 'idle'
+  if (initial === 'busy' || changed === 'busy' || state.running === true || state.queue.length || state.pendingInput.length)
+    return observed('busy')
+  if (state.running !== false) return { state:'uncertain' }
+  return observed('idle')
 }
 
 export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
@@ -244,7 +259,7 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
             }
             const initial = ctx.permissionPresets.current(session), seq = session.seq
             if (defaultPreset !== undefined && initial !== defaultPreset) return result('uncertain')
-            if (await inspect(ctx, spec, id, current, true) !== 'idle') return result('uncertain')
+            if ((await inspect(ctx, spec, id, current, {preparing:true})).state !== 'idle') return result('uncertain')
             if (!blank() || seq !== session.seq || !text(initial) ||
                 ctx.permissionPresets.current(session) !== initial) return result('uncertain')
             // DSH pins its default during agent/created. Inheritance never
@@ -273,12 +288,12 @@ export function openSlots(ctx, { dir, deviceId, permissionPolicy }) {
         id = row.session
         if (sessionId && sessionId !== id) return result('conflict')
         if (row.ready !== 1) return result('uncertain')
-        const sample = await inspect(ctx, spec, id, current)
+        const sample = await inspect(ctx, spec, id, current, {inherit})
         // A roster without a pinned session relies on this row. The database
         // may have been updated in place while the controller was reading.
         const latest = read.get(key)
         if (latest?.session !== id || latest.ready !== 1) return result('conflict')
-        return sample.state === 'approval' ? { ...result('approval'), cursor: sample.cursor } : result(sample)
+        return { ...sample, sessionId:id, created }
       } catch { return result('uncertain') }
     }
     function close() {

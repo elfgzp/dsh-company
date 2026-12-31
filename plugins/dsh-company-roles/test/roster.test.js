@@ -629,7 +629,18 @@ test('host policy changes never rewrite an enrolled session or make a writable s
  await f.service.refresh()
  assert.equal(await f.service.verify(pick),false)
  assert.deepEqual(current(),{mode:'inherit',preset:'workspace-write',sandbox:'workspace-write',approval:'ask'})
+ assert.equal(await f.service.probe(project,role),'idle')
+ assert.deepEqual(f.service.snapshot().find(s=>s.project===project),{
+   project,role,state:'permission',hostState:'idle',readOnly:false,count:1,head:null
+ })
+ assert.equal(f.service.candidates().some(row=>row.role===role),false)
+ assert.equal(await f.service.offer(pick),null)
  assert.equal(await f.service.memberSeat(project,role),null)
+ const demand=f.host.companyResources.demand
+ f.host.companyResources.demand=()=>({release:f.device.release,rows:[]})
+ await f.service.refresh({passive:true})
+ assert.equal(await f.service.memberSeat(project,role),null)
+ f.host.companyResources.demand=demand
  agent.session.preset='read-only'
  notify(agent.session,{type:'sandbox/mode'})
  await f.service.refresh()
