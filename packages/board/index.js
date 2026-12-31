@@ -165,13 +165,68 @@ function positionIndex(items, snapshot) {
   </details>`
 }
 
-function taskRow({card, state, index, project, priority, review, position}) {
+const duties = new Map(Object.entries({
+  clarify:'澄清需求', assign:'待提名执行岗', prepare:'确认待办', correct:'补充交付证据',
+  assist:'协助解除阻塞', report:'转交结论', escalate:'上报问题', decide:'裁决问题',
+  recheck:'复核恢复条件', return:'确认收到结论', quality:'质量复核', product:'产品复核',
+  manager:'项目复核', leader:'负责人复核'
+}))
+const waits = new Map(Object.entries({
+  'await-acceptance':'等待原单正式验收', 'await-source':'等待原单更新', 'await-decision':'等待本人决定',
+  'independent-review-required':'等待独立复核岗', 'unknown-blocker':'待核实阻塞原因',
+  unregistered:'待登记岗位', occupied:'等待岗位空闲', backoff:'等待复查时间'
+}))
+
+// A follow-up is display evidence only. Neither the original card nor its
+// destination is changed when the optional service reports a different seat.
+function positionSteps(snapshot, cards) {
+  const result = new Map()
+  const name = x => typeof x === 'string' && x.length > 0 && x.length <= 160 &&
+    x.trim() === x && !/[<>\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(x)
+  function unique(rows) {
+    const index = new Map()
+    for (const row of rows) {
+      const id = row?.id
+      if (name(id)) index.set(id,index.has(id) ? null : row)
+    }
+    return index
+  }
+  try {
+    const flow = snapshot.positionFlow
+    if (snapshot.mode !== 'native' || flow?.schema !== 1 || flow.available === false || !Array.isArray(flow.items) || flow.items.length > 10000) return result
+    const observations = unique(flow.items)
+    for (const [id,card] of unique(cards)) {
+      const item = observations.get(id)
+      if (!card || !item || !Number.isSafeInteger(card.version) || card.version <= 0 ||
+          !name(card.project) || !['pending','todo','blocked','review'].includes(card.status) ||
+          card.paused || card.active || card.busy || card.needsOwner || card.handoffPending ||
+          card.blockedBy === 'owner' || card.retryAt > (snapshot.checkedAt ?? snapshot.at ?? Date.now())) continue
+      const {version,project,status,reviewRole,step,nextRole,deviceReady,seatVerified} = item
+      if (card.version !== version || card.project !== project || card.status !== status ||
+          !name(reviewRole) || card.reviewRole != null && card.reviewRole !== reviewRole ||
+          typeof deviceReady !== 'boolean' || typeof seatVerified !== 'boolean') continue
+      const duty = '跟进岗 · '+text(reviewRole)
+      if (nextRole === null && !seatVerified && waits.has(step)) {
+        result.set(id,{label:waits.get(step), detail:duty+'\n'+waits.get(step)})
+      } else if (name(nextRole) && duties.has(step)) {
+        const state = !deviceReady ? '设备待核实' : seatVerified ? '可领票' : '岗位会话待核实'
+        result.set(id, {
+          label:'流转 · '+text(nextRole)+' · '+state,
+          detail:duty+'\n下一岗 · '+text(nextRole)+' · '+duties.get(step)+'\n'+state+'。业务执行仍需原单授权。'
+        })
+      }
+    }
+    return result
+  } catch { return new Map() }
+}
+
+function taskRow({card, state, index, project, priority, review, position, follow}) {
   const role = review?.pending ? '待签收 · '+review.role : text(card.role,review ? '跟进 · '+review.role : '岗位未知')
   return `<button type="button" class="row" data-index="${index}" data-state="${state}" data-project="${project}"
     ${position == null ? '' : 'data-post="'+position+'" '}data-inbox="${card.needsOwner === true ? 'yes' : 'no'}" data-paused="${card.paused === true ? 'yes' : 'no'}" aria-pressed="false">
     <span class="line"><span class="title">${text(card.title,'未提供标题')}</span>${stageBadge(card,state)}</span>
     <span class="line meta"><span>${text(card.project,'项目未知')}</span><span>${role}</span>
-      ${priority ? `<b>${priority}</b>` : ''}${machine(card.sessionLink)}<code>${text(card.id,'')}</code></span>
+      ${follow ? `<span>${follow.label}</span>` : ''}${priority ? `<b>${priority}</b>` : ''}${machine(card.sessionLink)}<code>${text(card.id,'')}</code></span>
   </button>`
 }
 
@@ -188,7 +243,7 @@ function eventRow({card,index,event}) {
   </button>`
 }
 
-function details({card,state,events,index,checkedAt,priority,review}) {
+function details({card,state,events,index,checkedAt,priority,review,follow}) {
   const trace = events.map(event => `<li><div class="line"><b>${eventLabel(event.type)}</b>${stamp(event.at)}</div>
     <div class="note">${text(event.decision,'未提供结论')}</div></li>`).join('')
   const reason = card.paused === true ? '暂停原因' : ({
@@ -203,6 +258,7 @@ function details({card,state,events,index,checkedAt,priority,review}) {
       ${state === 'unverified' && card.paused !== true ? '<strong>缺少活跃会话证据</strong>' : ''}
       <h3>${reason}</h3><div class="note">${text(card.reason)}</div>
       <h3>下一步</h3><div class="note">${card.paused === true ? '等待明确恢复后再核对' : text(card.next)}</div>
+      ${follow ? `<h3>岗位流转</h3><div class="note">${follow.detail}</div>` : ''}
       ${card.paused !== true && valid(card.retryAt) ? `<div class="retry">${icon('clock')}${card.retryAt <= checkedAt ? '原定复查已到期' : '下次复查'} ${stamp(card.retryAt)}</div>` : ''}
     </div>
     ${sessionAction(card,state,review)}
@@ -450,12 +506,15 @@ export function renderBoard(snapshot = {}) {
   snapshot ??= {}
   const checkedAt = snapshot.checkedAt ?? snapshot.at
   const projects = new Map()
-  const items = list(snapshot.cards).map((card,index) => {
+  const cards = list(snapshot.cards)
+  const steps = positionSteps(snapshot,cards)
+  const items = cards.map((card,index) => {
     const name = has(card.project) ? String(card.project) : ''
     if (!projects.has(name)) projects.set(name,projects.size)
     const priority = text(has(card.priorityLabel) ? card.priorityLabel : card.priority, '')
     const state = stateOf(card,checkedAt)
-    return {card, index, priority, checkedAt, project:projects.get(name), state, review:reviewInfo(card,state), events:list(card.events).sort(latest)}
+    return {card, index, priority, checkedAt, project:projects.get(name), state, review:reviewInfo(card,state),
+      follow:steps.get(card.id), events:list(card.events).sort(latest)}
   })
   const events = items.flatMap(({card,index,events}) => events.map(event => ({card,index,event})))
     .sort((a,b) => latest(a.event,b.event))

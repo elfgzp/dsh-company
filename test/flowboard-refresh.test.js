@@ -5,7 +5,7 @@ import { apply } from '../index.js'
 function host() {
   let attach, service, route
   apply({
-    inject(keys, fn) { attach = fn },
+    inject(keys, fn) { if (keys.includes('flowboardSources')) attach = fn },
     effect(fn) { fn() },
     reflect: { provide(key, value) { service = value } },
     webServer: { register(value) { route = value } }

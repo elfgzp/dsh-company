@@ -30,7 +30,7 @@ test('optional flow summaries are linked without dispatch and never prove active
   let integration, service, off, read, sent = 0
   plugin.apply({
     effect(fn) { fn() },
-    inject(names, fn) { integration = fn },
+    inject(names, fn) { if (names.includes('flowboardSources')) integration = fn },
     reflect: { provide(k, v) { service = v } },
     webServer: { register(route) { read = route } }
   })
@@ -54,7 +54,7 @@ test('optional flow summaries are linked without dispatch and never prove active
 test('subscribers reconcile disconnected flows and expose only fixed failure types',()=>{
   let attach,s,listener,revision=1
   plugin.apply({
-    effect(fn){fn()},inject(names,fn){attach=fn},
+    effect(fn){fn()},inject(names,fn){if(names.includes('flowboardSources'))attach=fn},
     reflect:{provide(k,value){s=value}},webServer:{register(){}}
   })
   const changes=[]

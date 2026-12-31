@@ -8,6 +8,8 @@
 
 需要按项目复用岗位会话时，可选装 [DSH Company Roles](plugins/dsh-company-roles/README.md)。它在岗位空闲时给出一张优先候选，支持单卡退避和岗位会话跳转。
 
+使用 [DSH Position](https://github.com/elfgzp/dsh-position) 和 [DSH Position Tasks](https://github.com/elfgzp/dsh-position-tasks) 时，原单宿主可提供可选的 `companyPositionFlow` 服务。工作台读取同步的 `snapshot()`，形如 `{schema:1, available:true, items:[{id,version,project,status,reviewRole,step,nextRole,deviceReady,seatVerified}]}`。按卡号、版本、项目和状态唯一匹配。跟进岗与待复核的下一岗分开显示，保留原卡的会话跳转。服务撤销、卡片冲突或已移交时沿用原视图。看板不发票、不审批，不会据此推进原单。
+
 需要与已有 Codex 线程互通时，可单独安装 [DSH Company Channel](plugins/dsh-company-channel/README.md)。消息回执与执行回执分开记录。
 
 ## 快速验证

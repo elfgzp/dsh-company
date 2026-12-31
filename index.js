@@ -56,9 +56,22 @@ export function apply(ctx) {
     } catch (error) { detach(); throw error }
     return detach
   })
+  let positionProvider
+  ctx.inject?.(['companyPositionFlow'], child => {
+    const provider = positionProvider = {flow:child.companyPositionFlow}
+    return () => { if (positionProvider === provider) positionProvider = undefined }
+  })
   const render = data => {
     const summary = service.flowSummary()
-    return renderBoard({ ...data, flowCount: summary?.flows.length,
+    let positionFlow
+    if (data.mode === 'native') try {
+      positionFlow = positionProvider?.flow?.snapshot()
+      if (positionFlow?.then) {
+        void Promise.resolve(positionFlow).catch(()=>{})
+        positionFlow = undefined
+      }
+    } catch {}
+    return renderBoard({ ...data, positionFlow, flowCount: summary?.flows.length,
       flowWaiting: summary?.flows.filter(row => row.status === 'waiting_human').length,
       flowMissing: summary?.flows.filter(row => row.missingReport).length })
   }
