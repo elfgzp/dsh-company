@@ -217,15 +217,15 @@ export function registerBackoffTools(ctx, service) {
   // 卡在 pending。新版宿主没有 inject 或注入为 no-op，行为保持原样。
   try {
     if (typeof ctx?.inject === 'function') {
-      const injected = ctx.inject(['tools'])
-      if (injected && typeof injected.then === 'function') {
-        let release = () => {}
-        injected.then(() => { release = registerBackoffToolsNow(ctx, service) })
-          .catch(() => { /* 注入失败按无工具面处理，不阻塞其它公司插件。 */ })
-        return () => { try { release() } catch { /* 已释放 */ } }
-      }
+      let release = () => {}
+      // Cordis 的 inject(inject, callback) 会开一个子 fiber：子 ctx 里
+      // `tools` 才可读，且 callback 在依赖就绪后自动执行。
+      ctx.inject(['tools'], (injectedCtx) => {
+        release = registerBackoffToolsNow(injectedCtx ?? ctx, service)
+      })
+      return () => { try { release() } catch { /* 已释放 */ } }
     }
-  } catch { /* 同上 */ }
+  } catch { /* 注入失败按无工具面处理，不阻塞其它公司插件。 */ }
   return registerBackoffToolsNow(ctx, service)
 }
 
