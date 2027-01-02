@@ -35,7 +35,13 @@ function readCatalog(path) {
   return rows.length > 0 ? rows : undefined
 }
 
-/** 额度是否可算：只在明确写了 available=true 时视为可算，其余一律降级。 */
+/**
+ * 额度是否可算：只在预算部明确写了 `available=true` 的可信企业积分数据时
+ * 解除降级。规范 §5「防止预算部门没有额度计算」：拿不到额度就收缩到
+ * x0.00 内部模型 + 只读建议，绝不凭其它来源（如 ChatGPT 订阅周窗）猜额度。
+ * 预算部拿到企业积分池用量后写 `state/company/quota-availability.json`：
+ * `{"available":true,"source":"...","observedAt":<epoch>,"windowId":"..."}`。
+ */
 export function readQuotaAvailability(home, paths = DEFAULT_SOURCES) {
   const file = join(home, ...paths.quota)
   if (!existsSync(file)) return false
