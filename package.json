@@ -34,7 +34,12 @@
     "./messages": "./packages/messages/index.js",
     "./recovery": "./packages/recovery/index.js",
     "./projects": "./packages/projects/index.js",
-    "./sessions": "./packages/sessions/index.js"
+    "./sessions": "./packages/sessions/index.js",
+    "./backoff/scoring": "./packages/backoff/lib/scoring.js",
+    "./backoff/model-alias": "./packages/backoff/lib/model-alias.js",
+    "./backoff/catalog-source": "./packages/backoff/lib/catalog-source.js",
+    "./backoff/pool-builder": "./packages/backoff/lib/pool-builder.js",
+    "./backoff/heal-scheduler": "./packages/backoff/lib/heal-scheduler.js"
   },
   "files": [
     "index.js",

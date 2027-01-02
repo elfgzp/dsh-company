@@ -132,3 +132,55 @@ import { createBackoffService, registerBackoffTools } from '@elfgzp/dsh-company/
 `applyPolicy(service, { policy, actor, reason, audit, target })` 与
 `clearCooldown(service, { key, actor, reason, audit, target })` 都是纯函数式的，
 `service` 是执行器服务（`snapshot` / `setRoutes` / `clearCooldown`）。
+
+## 性价比选型与自愈（基础层 · 2027-01-02 第二轮）
+
+完整算法口径见 `docs/COST-SCORE-SPEC.md`（该文件在主工作区的 `docs/` 下；本仓库以
+`skills/model-backoff-cost/references/` 里的规范摘要与候选池快照为准）。
+
+### 三层分工
+| 层 | 归属 | 职责 |
+|---|---|---|
+| 数据层 | 内网模型目录 `credits` + `~/.dsh/native-collab/model-ratings.json` | 倍率 M、评分 S |
+| 策略层（预算部） | `packages/backoff/lib/*` | 算 K、生成有序候选池、下发 routes、审计 |
+| 运行层 | `dsh-model-round-robin` 0.2.0 | 冷却记账、失败分级、运行时选下一个 |
+
+### 公式与排除
+```
+S = 0.30·intelligence + 0.35·engineering + 0.35·codingAgent   (coding；缺失按剩余权重归一)
+C = max(M, 0.05)^α        (α=1 默认；α<1 偏能力、α>1 偏省钱)
+V = (S/100)/C             R = 乘法可靠性因子
+K = V × R                 排序：K 降序 → 倍率低 → S 高 → 恢复早
+```
+硬排除：**echo**（用户明令）、图像/音频模型、`disabled`、`auto`/`codewise-*`、
+`gpt-*-astra`（高倍率顾问专用，可算分不进自动池）。
+内网 id → 评分 slug 用 `lib/model-alias.js` 的显式映射表；模糊匹配会把
+`gpt-5.6-luna` 错配成 `openai/gpt-5`，已禁用。
+
+### 降级（额度算不出时）
+`quotaAvailable !== true` → 池收缩为仅 x0.00 内部模型（`hy4std`/`hy4.1-flash`）
++ 全局 R×0.70 + 只读建议清单 + 显式声明「额度不可算已降级」。
+**不自愈下发、不空转**：内部池全冷却时运行层报 `NO_AVAILABLE_MODEL` 并写审计。
+评分快照超过 12h → R×0.90；不可读 → 评分不可算 → 降级。
+
+### 自愈调度（5h 同频）
+`lib/heal-scheduler.js` 的 `healTick()`：周期重算 → 算有序链幂等键
+（`fnv1a` over `v<version>:<chain>`）→ 与 `lastKey` 及运行态链比对 →
+**仅链变化才调用 `applyPolicy`**（内部已有单写者锁、写前读回、写后核对、不符自动回滚、审计 JSONL）。
+白名单由本次实算候选池派生，不写死模型清单，避免执行器把错 id 静默路由到空处。
+房间通报只报增量；降级 tick 只发只读建议与声明，不写配置。
+
+### 验收口径（缺证据按未完成计）
+- 配置落盘 + 宿主重启加载证据；
+- 三时区冷却解析偏差 0h（epoch `1798888825000`）；
+- 端到端 429 → 冷却到 resetAt → 自动切下一个（不打真实 429 接口）；
+- §3 表格前 13 条排序与 K 值一致（单测固化）、42 条自动池 / 3 条顾问 / 7 条排除；
+- 幂等：同链零写入零审计噪声；链被改坏能自愈恢复；降级不产生写入。
+
+### 故障排查
+- **退避没生效的历史根因**：`routes` 为空 → 执行器 `if (routes.length === 0) return next()`
+  静默放行；且 `setRoutes` 只是运行态，必须先写插件配置（`ctx.settings.update`）。
+- **冷却算错**：429 文案带 `UTC+8`，旧版按本机时区解析（UTC 偏 +8h、LA 偏 +16h）。
+  以网关结构化 `resetAt`（epoch 秒）为准，文案作兜底。
+- **付费模型切不过去**：积分额度是**企业池级**，耗尽时切模型无效；429 限流窗口是
+  **模型级**，到期可互退（已实测 hy4.1-flash 429 时 hy4std 200）。
