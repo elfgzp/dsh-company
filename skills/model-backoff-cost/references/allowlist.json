@@ -1,0 +1,680 @@
+{
+ "schema": "model-backoff-cost/allowlist.v1",
+ "generatedAt": "2027-01-02",
+ "source": {
+  "ranking": "probe/cost-score-ranking.json",
+  "catalog": "probe/intranet-catalog-52.jsonl",
+  "catalogCount": 52,
+  "note": "倍率取自内网目录 credits；评分取自 AA 快照；K=V×R 已按 42 条逐条复算一致（0 偏差）。",
+  "tierNote": "分档计数与规范 §3 尾注一致（2/8/3/8/21，合计 42）。§3 尾注写「T3=x0.5~1.1、T4=>1.1」，但按该文字边界 T3 会是 9、T4 会是 20；按 §3 表把 x1.09 的 gpt-6.2-sol 计入强模型档（T4）才得到 8/21，本文件采用后者。"
+ },
+ "provider": "tencent-intranet",
+ "tiers": [
+  {
+   "tier": "T0",
+   "rule": "x0.00（内部模型）",
+   "count": 2,
+   "note": "hy4std / hy4.1-flash"
+  },
+  {
+   "tier": "T1",
+   "rule": "0 < x ≤ 0.2",
+   "count": 8
+  },
+  {
+   "tier": "T2",
+   "rule": "0.2 < x ≤ 0.5",
+   "count": 3
+  },
+  {
+   "tier": "T3",
+   "rule": "0.5 < x < 1.0",
+   "count": 8
+  },
+  {
+   "tier": "T4",
+   "rule": "x ≥ 1.0",
+   "count": 21,
+   "note": "gpt-6.2-sol (x1.09) 是强模型档起点；§3 表把它标在 #18"
+  }
+ ],
+ "auto": [
+  {
+   "id": "hy4std",
+   "name": "Hy4",
+   "mult": 0.0,
+   "S": 35.2,
+   "K": 6.34,
+   "R": 0.9,
+   "est": false,
+   "internal": true,
+   "slug": "tencent/hy4",
+   "tier": "T0",
+   "credits": "x0.00"
+  },
+  {
+   "id": "hy4.1-flash",
+   "name": "Hy4.1 flash",
+   "mult": 0.0,
+   "S": 33.6,
+   "K": 5.14,
+   "R": 0.765,
+   "est": true,
+   "internal": true,
+   "slug": "tencent/hy4.1-flash",
+   "tier": "T0",
+   "credits": "x0.00"
+  },
+  {
+   "id": "kimi-k3.2-flash",
+   "name": "Kimi-K3.2-Flash",
+   "mult": 0.1,
+   "S": 45.6,
+   "K": 4.56,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "moonshotai/kimi-k3.2-flash",
+   "tier": "T1",
+   "credits": "x0.10"
+  },
+  {
+   "id": "glm-5.3-flash-ioa",
+   "name": "GLM-5.3-Flash",
+   "mult": 0.08,
+   "S": 32.0,
+   "K": 3.99,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "z-ai/glm-5.3-flash",
+   "tier": "T1",
+   "credits": "x0.08"
+  },
+  {
+   "id": "gpt-6-luna",
+   "name": "GPT-6-Luna",
+   "mult": 0.07,
+   "S": 26.4,
+   "K": 3.78,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "openai/gpt-6-luna",
+   "tier": "T1",
+   "credits": "x0.07"
+  },
+  {
+   "id": "deepseek-v4.1-flash-ioa",
+   "name": "Deepseek-V4.1-Flash",
+   "mult": 0.11,
+   "S": 26.6,
+   "K": 2.42,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "deepseek/deepseek-v4.1-flash",
+   "tier": "T1",
+   "credits": "x0.11"
+  },
+  {
+   "id": "mimo-v2.6-pro",
+   "name": "Xiaomi MiMo-V2.6-Pro",
+   "mult": 0.13,
+   "S": 29.2,
+   "K": 2.24,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "xiaomi/mimo-v2.6-pro",
+   "tier": "T1",
+   "credits": "x0.13"
+  },
+  {
+   "id": "glm-5.3-flashx-ioa",
+   "name": "GLM-5.3-FlashX",
+   "mult": 0.19,
+   "S": 32.0,
+   "K": 1.68,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "z-ai/glm-5.3-flash",
+   "tier": "T1",
+   "credits": "x0.19"
+  },
+  {
+   "id": "gpt-5.6-luna",
+   "name": "GPT-5.6-Luna",
+   "mult": 0.14,
+   "S": 26.4,
+   "K": 1.61,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": null,
+   "tier": "T1",
+   "credits": "x0.14"
+  },
+  {
+   "id": "deepseek-v4-flash-ioa",
+   "name": "Deepseek-V4-Flash",
+   "mult": 0.17,
+   "S": 26.6,
+   "K": 1.33,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "deepseek/deepseek-v4-flash",
+   "tier": "T1",
+   "credits": "x0.17"
+  },
+  {
+   "id": "minimax-m4",
+   "name": "MiniMax-M4",
+   "mult": 0.35,
+   "S": 45.2,
+   "K": 1.29,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "minimax/minimax-m4",
+   "tier": "T2",
+   "credits": "x0.35"
+  },
+  {
+   "id": "deepseek-v4.1-flash-1017-aicc",
+   "name": "Deepseek-V4.1-Flash AICC",
+   "mult": 0.22,
+   "S": 26.6,
+   "K": 1.21,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "deepseek/deepseek-v4.1-flash",
+   "tier": "T2",
+   "credits": "x0.22"
+  },
+  {
+   "id": "claude-haiku-5.5",
+   "name": "Claude-Haiku-5.5",
+   "mult": 0.33,
+   "S": 34.4,
+   "K": 1.04,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "anthropic/claude-haiku-5.5",
+   "tier": "T2",
+   "credits": "x0.33"
+  },
+  {
+   "id": "minimax-m4-highspeed",
+   "name": "MiniMax-M4-Highspeed",
+   "mult": 0.7,
+   "S": 45.2,
+   "K": 0.65,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "minimax/minimax-m4",
+   "tier": "T3",
+   "credits": "x0.70"
+  },
+  {
+   "id": "glm-5.4",
+   "name": "GLM-5.4",
+   "mult": 0.69,
+   "S": 40.2,
+   "K": 0.58,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "z-ai/glm-5.4",
+   "tier": "T3",
+   "credits": "x0.69"
+  },
+  {
+   "id": "glm-5.3-ioa",
+   "name": "GLM-5.3",
+   "mult": 0.69,
+   "S": 37.0,
+   "K": 0.54,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "z-ai/glm-5.3",
+   "tier": "T3",
+   "credits": "x0.69"
+  },
+  {
+   "id": "deepseek-v4-pro-ioa",
+   "name": "Deepseek-V4-Pro",
+   "mult": 0.51,
+   "S": 30.2,
+   "K": 0.5,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "deepseek/deepseek-v4-pro",
+   "tier": "T3",
+   "credits": "x0.51"
+  },
+  {
+   "id": "gpt-6.2-sol",
+   "name": "GPT-6.2-Sol",
+   "mult": 1.09,
+   "S": 53.7,
+   "K": 0.49,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "openai/gpt-6.2-sol",
+   "tier": "T4",
+   "credits": "x1.09"
+  },
+  {
+   "id": "kimi-k2.8-preview",
+   "name": "Kimi-K2.8-Preview",
+   "mult": 0.77,
+   "S": 43.8,
+   "K": 0.48,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": null,
+   "tier": "T3",
+   "credits": "x0.77"
+  },
+  {
+   "id": "kimi-k3.1-pro",
+   "name": "Kimi-K3.1-Pro",
+   "mult": 0.97,
+   "S": 46.5,
+   "K": 0.48,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "moonshotai/kimi-k3.1-pro",
+   "tier": "T3",
+   "credits": "x0.97"
+  },
+  {
+   "id": "claude-sonnet-5.6",
+   "name": "Claude-Sonnet-5.6",
+   "mult": 1.33,
+   "S": 60.1,
+   "K": 0.45,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "anthropic/claude-sonnet-5.6",
+   "tier": "T4",
+   "credits": "x1.33"
+  },
+  {
+   "id": "claude-haiku-4.5",
+   "name": "Claude-Haiku-4.5",
+   "mult": 0.67,
+   "S": 32.7,
+   "K": 0.41,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-haiku-4.5",
+   "tier": "T3",
+   "credits": "x0.67"
+  },
+  {
+   "id": "claude-sonnet-5.5",
+   "name": "Claude-Sonnet-5.5",
+   "mult": 1.33,
+   "S": 54.5,
+   "K": 0.41,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "anthropic/claude-sonnet-5.5",
+   "tier": "T4",
+   "credits": "x1.33"
+  },
+  {
+   "id": "gpt-6.1-sol",
+   "name": "GPT-6.1-Sol",
+   "mult": 1.33,
+   "S": 53.0,
+   "K": 0.4,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "openai/gpt-6.1-sol",
+   "tier": "T4",
+   "credits": "x1.33"
+  },
+  {
+   "id": "gemini-3.5-flash",
+   "name": "Gemini-3.5-Flash",
+   "mult": 0.99,
+   "S": 45.8,
+   "K": 0.39,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "google/gemini-3.5-flash",
+   "tier": "T3",
+   "credits": "x0.99"
+  },
+  {
+   "id": "claude-sonnet-5",
+   "name": "Claude-Sonnet-5",
+   "mult": 1.33,
+   "S": 57.1,
+   "K": 0.36,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-sonnet-5",
+   "tier": "T4",
+   "credits": "x1.33"
+  },
+  {
+   "id": "claude-sonnet-5-1m",
+   "name": "Claude-Sonnet-5-1M",
+   "mult": 1.33,
+   "S": 57.1,
+   "K": 0.36,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-sonnet-5",
+   "tier": "T4",
+   "credits": "x1.33"
+  },
+  {
+   "id": "gpt-6-sol",
+   "name": "GPT-6-Sol",
+   "mult": 1.33,
+   "S": 52.7,
+   "K": 0.34,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": null,
+   "tier": "T4",
+   "credits": "x1.33"
+  },
+  {
+   "id": "gpt-5.6-terra",
+   "name": "GPT-5.6-Terra",
+   "mult": 1.39,
+   "S": 53.1,
+   "K": 0.32,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": null,
+   "tier": "T4",
+   "credits": "x1.39"
+  },
+  {
+   "id": "claude-opus-5.6",
+   "name": "Claude-Opus-5.6",
+   "mult": 2.17,
+   "S": 65.0,
+   "K": 0.3,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "anthropic/claude-opus-5.6",
+   "tier": "T4",
+   "credits": "x2.17"
+  },
+  {
+   "id": "kimi-k3.1-pro-highspeed",
+   "name": "Kimi-K3.1-Pro-Highspeed",
+   "mult": 1.56,
+   "S": 46.5,
+   "K": 0.3,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "moonshotai/kimi-k3.1-pro",
+   "tier": "T4",
+   "credits": "x1.56"
+  },
+  {
+   "id": "glm-5.3-aicc",
+   "name": "GLM-5.3 AICC",
+   "mult": 1.38,
+   "S": 37.0,
+   "K": 0.27,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "z-ai/glm-5.3",
+   "tier": "T4",
+   "credits": "x1.38"
+  },
+  {
+   "id": "claude-opus-5.5",
+   "name": "Claude-Opus-5.5",
+   "mult": 2.17,
+   "S": 58.1,
+   "K": 0.27,
+   "R": 1.0,
+   "est": false,
+   "internal": false,
+   "slug": "anthropic/claude-opus-5.5",
+   "tier": "T4",
+   "credits": "x2.17"
+  },
+  {
+   "id": "kimi-k3-ioa",
+   "name": "Kimi-K3",
+   "mult": 1.62,
+   "S": 46.5,
+   "K": 0.24,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "moonshotai/kimi-k3",
+   "tier": "T4",
+   "credits": "x1.62"
+  },
+  {
+   "id": "claude-opus-5",
+   "name": "Claude-Opus-5",
+   "mult": 3.33,
+   "S": 62.0,
+   "K": 0.16,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-5",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "claude-opus-4.8-1m",
+   "name": "Claude-Opus-4.8 (1M context)",
+   "mult": 3.33,
+   "S": 60.0,
+   "K": 0.15,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-4.8",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "claude-opus-4.8",
+   "name": "Claude-Opus-4.8",
+   "mult": 3.33,
+   "S": 60.0,
+   "K": 0.15,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-4.8",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "claude-opus-4.7-1m",
+   "name": "Claude-Opus-4.7 (1M context)",
+   "mult": 3.33,
+   "S": 58.4,
+   "K": 0.15,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-4.7",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "claude-opus-4.7",
+   "name": "Claude-Opus-4.7",
+   "mult": 3.33,
+   "S": 58.4,
+   "K": 0.15,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-4.7",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "claude-opus-4.6-1m",
+   "name": "Claude-Opus-4.6 (1M context)",
+   "mult": 3.33,
+   "S": 56.4,
+   "K": 0.14,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-4.6",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "claude-opus-4.6",
+   "name": "Claude-Opus-4.6",
+   "mult": 3.33,
+   "S": 56.4,
+   "K": 0.14,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": "anthropic/claude-opus-4.6",
+   "tier": "T4",
+   "credits": "x3.33"
+  },
+  {
+   "id": "gpt-5.6-sol",
+   "name": "GPT-5.6-Sol",
+   "mult": 3.47,
+   "S": 53.1,
+   "K": 0.13,
+   "R": 0.85,
+   "est": true,
+   "internal": false,
+   "slug": null,
+   "tier": "T4",
+   "credits": "x3.47"
+  }
+ ],
+ "advisor": [
+  {
+   "id": "gpt-6.3-astra",
+   "name": "GPT-6.3-Astra",
+   "mult": 4.34,
+   "S": 60.3,
+   "K": 0.14,
+   "slug": "openai/gpt-6.3-astra"
+  },
+  {
+   "id": "gpt-6.2-astra",
+   "name": "GPT-6.2-Astra",
+   "mult": 4.34,
+   "S": 57.5,
+   "K": 0.13,
+   "slug": "openai/gpt-6.2-astra"
+  },
+  {
+   "id": "gpt-6-astra",
+   "name": "GPT-6-Astra",
+   "mult": 6.67,
+   "S": 53.0,
+   "K": 0.08,
+   "slug": "openai/gpt-6-astra"
+  }
+ ],
+ "excluded": [
+  {
+   "id": "auto",
+   "reason": "路由/工具类非固定模型，倍率随任务浮动",
+   "credits": null,
+   "tags": [
+    "craft"
+   ],
+   "disabled": false
+  },
+  {
+   "id": "echo",
+   "reason": "用户明令禁用（即使 x0.00 内部免费也不进任何池）",
+   "credits": "x0.00",
+   "tags": [
+    "badge:free:#22C55E",
+    "badge:内部模型:#3B82F6"
+   ],
+   "disabled": false
+  },
+  {
+   "id": "completion-gf",
+   "reason": "补全类非 agent 模型",
+   "credits": null,
+   "tags": null,
+   "disabled": false
+  },
+  {
+   "id": "codewise-rewrite",
+   "reason": "codewise-* 工具类非固定模型",
+   "credits": null,
+   "tags": null,
+   "disabled": false
+  },
+  {
+   "id": "codewise-jump",
+   "reason": "codewise-* 工具类非固定模型",
+   "credits": null,
+   "tags": null,
+   "disabled": false
+  },
+  {
+   "id": "hunyuan-image-alpha",
+   "reason": "图像模型（text-to-image）",
+   "credits": "x5.00",
+   "tags": [
+    "text-to-image"
+   ],
+   "disabled": false
+  },
+  {
+   "id": "wb-lite",
+   "reason": "目录里已 disabled",
+   "credits": null,
+   "tags": null,
+   "disabled": true
+  }
+ ],
+ "formula": {
+  "S": "研发场景 S=0.30·intelligence+0.35·engineering+0.35·codingAgent；通用对话 S=0.50·intelligence+0.50·engineering；缺失分量按剩余权重归一",
+  "C": "C=max(M, EPS)，EPS=0.05（成本地板，避免 x0.00 除零）",
+  "V": "V = s / C^α，s=S/100，α 默认 1（纯性价比）",
+  "R": "可靠性因子（乘法），见 SKILL.md 表",
+  "K": "K = V × R；K 降序，并列时 ① 倍率低优先 ② S 高优先 ③ 冷却恢复早优先"
+ }
+}

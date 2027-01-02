@@ -742,6 +742,244 @@ foreach ($prof in $profileList) {
     }
 }
 
+
+# ---------------------------------------------------------------- 退避配置体检
+
+# 允许出现在退避 routes 里的模型 id（2027-01-02 性价比池实算，42 条自动池）。
+# 来源：skills/model-backoff-cost/references/allowlist.json —— 策略层维护，本脚本只读这份快照。
+$script:BackoffAllow = @(
+    'hy4std', 'hy4.1-flash', 'kimi-k3.2-flash', 'glm-5.3-flash-ioa', 'gpt-6-luna',
+    'deepseek-v4.1-flash-ioa', 'mimo-v2.6-pro', 'glm-5.3-flashx-ioa', 'gpt-5.6-luna',
+    'deepseek-v4-flash-ioa', 'minimax-m4', 'deepseek-v4.1-flash-1017-aicc', 'claude-haiku-5.5',
+    'minimax-m4-highspeed', 'glm-5.4', 'glm-5.3-ioa', 'deepseek-v4-pro-ioa', 'gpt-6.2-sol',
+    'kimi-k2.8-preview', 'kimi-k3.1-pro', 'claude-sonnet-5.6', 'claude-haiku-4.5',
+    'claude-sonnet-5.5', 'gpt-6.1-sol', 'gemini-3.5-flash', 'claude-sonnet-5',
+    'claude-sonnet-5-1m', 'gpt-6-sol', 'gpt-5.6-terra', 'claude-opus-5.6',
+    'kimi-k3.1-pro-highspeed', 'glm-5.3-aicc', 'claude-opus-5.5', 'kimi-k3-ioa',
+    'claude-opus-5', 'claude-opus-4.8-1m', 'claude-opus-4.8', 'claude-opus-4.7-1m',
+    'claude-opus-4.7', 'claude-opus-4.6-1m', 'claude-opus-4.6', 'gpt-5.6-sol'
+)
+
+# 用户明令禁用，即使 x0.00 内部免费也不进任何池。
+$script:BackoffBanned = @('echo')
+
+# 顾问专用（高倍率），禁止写进自动 routes。
+$script:BackoffAdvisorOnly = @('gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra')
+
+# 路由/工具类与图像模型，不是固定候选。
+$script:BackoffToolish = @('auto', 'completion-gf', 'codewise-rewrite', 'codewise-jump', 'hunyuan-image-alpha', 'wb-lite')
+
+function Get-BackoffRouteModels {
+    <#
+        从 cordis.patch.yml 的 dsh-model-round-robin 覆盖行里读出 routes 的模型 id。
+        只读：只 Get-Content，不写回。
+    #>
+    param([string]$PatchPath)
+    $out = New-Object System.Collections.ArrayList
+    if (-not (Test-Path $PatchPath)) { return @() }
+    $lines = @()
+    try { $lines = @(Get-Content -LiteralPath $PatchPath -Encoding UTF8) } catch { return @() }
+    $inBlock = $false
+    $inRoutes = $false
+    $routeIndent = 0
+    foreach ($line in $lines) {
+        if ($line -match '^\s*-\s*id:\s*(\S+)') {
+            $inBlock = ($Matches[1] -eq 'dsh-model-round-robin')
+            $inRoutes = $false
+            continue
+        }
+        if (-not $inBlock) { continue }
+        if ($line -match '^\s*routes:\s*(.*)$') {
+            $inline = $Matches[1].Trim()
+            if ($inline -and $inline -ne '[]') {
+                foreach ($mm in [regex]::Matches($inline, 'model:\s*["'']?([^"'',\s}]+)')) {
+                    $null = $out.Add($mm.Groups[1].Value)
+                }
+            }
+            $routeIndent = ($line -replace '^(\s*).*', '$1').Length
+            $inRoutes = $true
+            continue
+        }
+        if ($inRoutes) {
+            $trimmed = $line.Trim()
+            if (-not $trimmed) { continue }
+            $indent = ($line -replace '^(\s*).*', '$1').Length
+            if ($indent -le $routeIndent -and ($line -notmatch '^\s*-\s')) { $inRoutes = $false; continue }
+            if ($line -match '^\s*model:\s*["'']?([^"''\s]+)["'']?') { $null = $out.Add($Matches[1]) }
+        }
+    }
+    return @($out)
+}
+
+function Get-BackoffDependencySpec {
+    <#
+        从 profile 的 package.json 里读退避插件的依赖值。只读。
+    #>
+    param([string]$PkgPath)
+    if (-not (Test-Path $PkgPath)) { return '' }
+    try {
+        $pkg = Get-Content -LiteralPath $PkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch { return '' }
+    foreach ($bucket in @('dependencies', 'devDependencies')) {
+        $props = $null
+        try { $props = $pkg.$bucket } catch { $props = $null }
+        if (-not $props) { continue }
+        foreach ($prop in $props.PSObject.Properties) {
+            if ($prop.Name -eq 'dsh-model-round-robin') { return [string]$prop.Value }
+        }
+    }
+    return ''
+}
+
+
+# ---------------------------------------------------------------- E 退避配置体检
+
+Add-Section 'E 退避配置体检'
+
+# 冷却状态文件在 DSH_HOME 根下（不在 profile 里）。Windows 上 DSH_HOME 可能是独立目录。
+$stateCandidates = New-Object System.Collections.ArrayList
+if ($env:DSH_HOME) { $null = $stateCandidates.Add((Join-Path $env:DSH_HOME 'model-round-robin-state.json')) }
+$userDotState = Join-Path $env:USERPROFILE '.dsh\model-round-robin-state.json'
+if (Test-Path $userDotState) { $null = $stateCandidates.Add($userDotState) }
+try {
+    foreach ($dir in (Get-ChildItem -LiteralPath $localApp -Directory -Filter 'DSH-Hopper*' -ErrorAction SilentlyContinue)) {
+        $null = $stateCandidates.Add((Join-Path $dir.FullName 'home\model-round-robin-state.json'))
+    }
+} catch { }
+
+foreach ($prof in $profileList) {
+    if (-not $prof) { continue }
+    Write-Output ''
+    Write-Output ("--- profile: " + $prof + " ---")
+
+    $patchFile = Join-Path $prof 'cordis.patch.yml'
+    $pkgJson = Join-Path $prof 'package.json'
+    $rrDir = Join-Path $prof 'node_modules\dsh-model-round-robin'
+
+    # E-1 routes 非空
+    $models = @(Get-BackoffRouteModels $patchFile)
+    if ($models.Count -eq 0) {
+        Add-Result 'BROKEN' '退避' 'routes 非空' ("routes=[] （" + $patchFile + "）") `
+            'PLAYBOOK D-4：routes 为空等于没装退避；插件对每个请求直接放行'
+    } else {
+        Add-Result 'OK' '退避' 'routes 非空' ("routes=" + ($models -join ' -> ')) ''
+    }
+
+    # E-2 route id 在白名单内
+    $illegal = @()
+    foreach ($m in $models) {
+        if ($script:BackoffAllow -notcontains $m) { $illegal += $m }
+    }
+    if ($illegal.Count -gt 0) {
+        Add-Result 'BROKEN' '退避' 'route id 在白名单' ("不在白名单: " + (($illegal | Select-Object -Unique) -join '; ')) `
+            'PLAYBOOK D-5：执行器不校验 id，写错会被照单全收然后静默路由到空处；改成白名单内的真实 id'
+    } else {
+        Add-Result 'OK' '退避' 'route id 在白名单' ($models.Count.ToString() + ' 条 route 全部在白名单内') ''
+    }
+
+    # E-3 echo 未误入
+    $echoHit = @()
+    foreach ($m in $models) { if ($script:BackoffBanned -contains $m) { $echoHit += $m } }
+    if ($echoHit.Count -gt 0) {
+        Add-Result 'BROKEN' '退避' 'echo 未误入' ("routes 里出现: " + (($echoHit | Select-Object -Unique) -join '; ')) `
+            'PLAYBOOK D-5：echo 是用户明令禁用的模型，即使 x0.00 内部免费也不进任何池'
+    } else {
+        Add-Result 'OK' '退避' 'echo 未误入' 'routes 里没有 echo' ''
+    }
+
+    # E-4 顾问池 / 工具类 / 图像模型未入池
+    $wrongKind = @()
+    foreach ($m in $models) {
+        if (($script:BackoffAdvisorOnly -contains $m) -or ($script:BackoffToolish -contains $m)) { $wrongKind += $m }
+    }
+    if ($wrongKind.Count -gt 0) {
+        Add-Result 'BROKEN' '退避' '顾问/工具/图像模型未入池' ("routes 里出现: " + (($wrongKind | Select-Object -Unique) -join '; ')) `
+            'PLAYBOOK D-5：astra 是顾问专用禁止自动切换；auto/codewise-*/图像音频不是固定候选'
+    } else {
+        Add-Result 'OK' '退避' '顾问/工具/图像模型未入池' 'routes 里没有 astra / auto / codewise-* / 图像音频模型' ''
+    }
+
+    # E-5 时区修复文件存在
+    $tzFile = Join-Path $rrDir 'lib\reset-time.js'
+    if (-not (Test-Path $rrDir)) {
+        Add-Result 'WARN' '退避' '时区修复文件' ("插件未安装于 " + $rrDir) `
+            'PLAYBOOK D-5：先装 dsh-model-round-robin，再确认 lib\reset-time.js 在包内'
+    } elseif (-not (Test-Path $tzFile)) {
+        Add-Result 'BROKEN' '退避' '时区修复文件' ("缺失: " + $tzFile) `
+            'PLAYBOOK D-5：没有这个文件，429 冷却会按本机时区算，偏差可达 16h'
+    } else {
+        $hits = 0
+        try {
+            if (Select-String -LiteralPath $tzFile -Pattern 'ZONE_AFTER_STAMP' -Quiet -ErrorAction SilentlyContinue) { $hits = 1 }
+        } catch { }
+        if ($hits -gt 0) {
+            Add-Result 'OK' '退避' '时区修复文件' ("ZONE_AFTER_STAMP 命中: " + $tzFile) ''
+        } else {
+            Add-Result 'BROKEN' '退避' '时区修复文件' ("ZONE_AFTER_STAMP 命中 0 次: " + $tzFile) `
+                'PLAYBOOK D-5：依赖要钉到带时区修复的 commit，否则 429 冷却按本机时区算'
+        }
+    }
+
+    # E-6 依赖钉到具体 sha
+    $spec = Get-BackoffDependencySpec $pkgJson
+    if (-not $spec) {
+        Add-Result 'BROKEN' '退避' '依赖钉到具体 sha' ("package.json 里没有 dsh-model-round-robin 依赖（" + $pkgJson + "）") `
+            'PLAYBOOK D-5：钉到 40 位 commit sha，否则下次 pnpm install 会把修复覆盖回旧版'
+    } elseif ($spec -match '#([0-9a-fA-F]{40})$') {
+        Add-Result 'OK' '退避' '依赖钉到具体 sha' ($spec + ' → ' + $Matches[1]) ''
+    } else {
+        Add-Result 'BROKEN' '退避' '依赖钉到具体 sha' ("依赖没有 40 位 sha: " + $spec) `
+            'PLAYBOOK D-5：钉到 40 位 commit sha，否则下次 pnpm install 会把修复覆盖回旧版'
+    }
+}
+
+# E-7 冷却字段可解析（DSH_HOME 级，不在 profile 里）
+$statePath = ''
+foreach ($c in $stateCandidates) { if (Test-Path $c) { $statePath = $c; break } }
+if (-not $statePath) {
+    Add-Result 'UNKNOWN' '退避' '冷却字段可解析' ('没找到 model-round-robin-state.json（试过 ' + (($stateCandidates | Select-Object -Unique) -join '; ') + '）') `
+        'PLAYBOOK D-5：退避从未记录过冷却 → 多半是没生效；先确认 routes 非空'
+} else {
+    $stateOk = $true
+    $stateDetail = ''
+    try {
+        $state = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $modelKeys = @()
+        if ($state.PSObject.Properties.Name -contains 'models') {
+            $modelKeys = @($state.models.PSObject.Properties | ForEach-Object { $_.Name })
+        } else {
+            $stateOk = $false
+            $stateDetail = '缺少 models 字段'
+        }
+        if ($stateOk) {
+            foreach ($k in $modelKeys) {
+                $entry = $state.models.PSObject.Properties[$k].Value
+                $until = $null
+                $code = $null
+                try { $until = $entry.cooldownUntil } catch { }
+                try { $code = $entry.code } catch { }
+                if ($null -eq $until -or $until -isnot [int] -and $until -isnot [long] -and $until -isnot [double]) {
+                    $stateOk = $false
+                    $stateDetail = ($stateDetail + ' ' + $k + ': cooldownUntil 不可解析').Trim()
+                }
+                if (-not $code) {
+                    $stateOk = $false
+                    $stateDetail = ($stateDetail + ' ' + $k + ': 缺 code 字段').Trim()
+                }
+            }
+        }
+    } catch {
+        $stateOk = $false
+        $stateDetail = '解析失败: ' + $_.Exception.Message
+    }
+    if ($stateOk) {
+        Add-Result 'OK' '退避' '冷却字段可解析' ($statePath + ' → 字段齐全') ''
+    } else {
+        Add-Result 'BROKEN' '退避' '冷却字段可解析' ($statePath + ' → ' + $stateDetail) `
+            'PLAYBOOK D-5：冷却记账不可解析 → 运行时选不出下一个；先确认插件版本与状态文件版本'
+    }
+}
+
 # ---------------------------------------------------------------- 结论
 
 Add-Section '结论'
