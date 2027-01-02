@@ -8,6 +8,7 @@ test('a DSH host exposes one service, a read-only board and an owner backoff rou
   const cleanup = []
   plugin.apply({
     effect(fn) { cleanup.push(fn()) },
+    inject(deps, fn) { if (deps.includes('tools') && typeof fn === 'function') return fn({}) ; return () => {} },
     reflect: { provide(k, v) { services[k] = v; return () => delete services[k] } },
     webServer: { register(route) { routes.push(route); return () => routes.pop() } }
   })

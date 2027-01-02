@@ -306,3 +306,32 @@ test('without a pool file the owner write keeps the two-model baseline', async (
     { actor: 'local_ai_16570', reason: 'outside baseline' })
   assert.equal(denied.reason, 'unknown-model')
 })
+
+// 宿主把 ctx.tools 作为注入服务：静态 inject 声明之外，注册必须在子 fiber 里做。
+test('tools are registered through the injected tools service', async () => {
+  const root = home()
+  const executor = executorService()
+  mkdirSync(join(root, 'state', 'company'), { recursive: true })
+  writeFileSync(join(root, 'state', 'company', 'backoff-writers.json'),
+    JSON.stringify(['local_ai_16570']))
+  const service = createBackoffService(hostCtx(executor, root))
+  const registry = { scopes: [] }
+  const child = {
+    tools: {
+      include(scope) { registry.scopes.push(scope); return () => {} },
+    },
+  }
+  const seen = []
+  const ctx = {
+    ...hostCtx(executor, root),
+    inject(deps, callback) {
+      seen.push(deps)
+      if (deps.includes('tools')) callback(child)
+      return () => {}
+    },
+  }
+  registerBackoffTools(ctx, service)
+  assert.ok(seen.some(deps => deps.includes('tools')), 'tools dependency must be injected')
+  assert.equal(registry.scopes.length, 1)
+  assert.equal(registry.scopes[0].getAll({ id: 'local_ai_16570' }).length, 3)
+})

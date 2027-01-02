@@ -18,7 +18,7 @@ import { isRunning } from './packages/control/index.js'
 
 export const name = 'dsh-company'
 export const provide = 'companyPolicies'
-export const inject = ['connection', 'connection.authentication', 'webServer']
+export const inject = ['connection', 'connection.authentication', 'webServer', 'tools']
 
 export function apply(ctx) {
   const workspace = createWorkspace()
@@ -94,5 +94,8 @@ export function apply(ctx) {
     'company: owner backoff')
   ctx.effect(() => ctx.webServer.register(boardRoute(workspace, render, ctx.connection)),
     'company: owner board')
-  ctx.effect(() => registerBackoffTools(ctx, backoff), 'company: backoff tools')
+  // ctx.tools 是注入服务：在声明了 tools 的静态 inject 之后，用子 fiber 拿
+  // 到带 tools 的 ctx 再注册，避免老宿主报 "cannot get property tools without inject"。
+  ctx.effect(() => ctx.inject(['tools'], child => registerBackoffTools(child, backoff)),
+    'company: backoff tools')
 }
