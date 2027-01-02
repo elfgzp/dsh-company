@@ -94,9 +94,33 @@ RPC、端口或第二个进程：
 | SSH | 只有 DevCloud 可达 | 单机 |
 | dsh-cluster | 只有会话中继，没有配置下发 | 不可用 |
 
-`setRoutes` 改的是**运行中** Host 的路由；profile 里的 `routes` 仍然是开机来源，
-重启后以 profile 为准。要让设置长期生效，profile 也要改，那是机主的部署动作，
-不属于退避策略。
+### 写配置才是真正生效的那一步
+
+执行器每次请求都从插件配置重读 `routes`，并且在配置为空时**直接放行**、根本不进入
+退避。所以：
+
+- 只调 `setRoutes`（运行态）**不能**让退避生效：下一次请求就用配置覆盖回来了，
+  配置为空时更是整段绕过。
+- 因此受控写入先写**插件配置**（`ctx.settings.update('dsh-model-round-robin',
+  { routes }, revision)`，落进 profile 的 patch），再写运行态（`setRoutes`）让效果
+  立刻出现。写后两处都读回核对。
+
+这也意味着执行器**自己**不校验模型 id：`normalizeRoutes` 会照单全收 `hy4`，然后
+静默路由到空处。执行器层那道 `unknown-model` 检查是公司流程补上的。
+
+配置写入走的是 Host 的 settings 服务，带乐观修订号；写失败或修订号过期会被拒绝，
+不会静默覆盖别人的改动。
+
+## 执行器入口的键
+
+| 键 | 值 |
+| --- | --- |
+| Cordis 服务（ctx key） | `ModelRoundRobinService` |
+| Remote 命名空间 | `dsh-model-round-robin` |
+| 设置命名空间 / profile entry id | `dsh-model-round-robin` |
+| 运行态状态文件 | `<DSH_HOME>/model-round-robin-state.json` |
+| 审计 | `<DSH_HOME>/state/company/backoff-audit.jsonl` |
+| 写者名单 | `<DSH_HOME>/state/company/backoff-writers.json` |
 
 ## 接口
 
