@@ -31,13 +31,13 @@ function home() {
 }
 
 function executor() {
-  const state = { cfg: [], rev: 0, runtime: [], audit: [] }
+  const state = { cfg: [], rev: 0, runtime: [], audit: [], writes: 0 }
   return {
     state,
     snapshot: () => ({ routes: state.runtime.map(r => ({ ...r })), models: [], defaults: {} }),
     readConfig: () => ({ routes: state.cfg.map(r => ({ ...r })), revision: state.rev }),
     writeConfig: async (routes, revision) => { if (revision !== state.rev) return { ok: false }; state.cfg = routes.map(r => ({ ...r })); state.rev++; return { ok: true } },
-    setRoutes: routes => { state.runtime = routes.map(r => ({ ...r })); return { ok: true } },
+    setRoutes: routes => { state.writes++; state.runtime = routes.map(r => ({ ...r })); return { ok: true } },
     clearCooldown: () => ({ ok: true }),
   }
 }
@@ -148,11 +148,18 @@ test('mountSelfHeal drives the real backoff service facade, not a raw object', a
   assert.equal(ex.state.runtime.length, 3, 'the facade must receive the chain through applyPolicy')
   assert.equal(ex.state.runtime[0].model, 'hy4std')
   const kimi = ex.state.runtime.find(route => route.model === 'kimi-k3.2-flash')
+  assert.equal(kimi.strategyScored, true)
   assert.equal(kimi.sustainabilityStatus, 'at-risk')
   assert.ok(kimi.sustainabilityFactor < 1)
   assert.ok(kimi.value * kimi.reliability * kimi.sustainabilityFactor < 1)
   await scheduled[1].fn()
   assert.equal(ex.state.runtime.length, 3, 'same chain must stay idempotent')
+  const writesBeforeMetadataRepair = ex.state.writes
+  ex.state.runtime = ex.state.runtime.map(({ sustainabilityFactor, sustainabilityStatus, runwayMs, quotaResetAt, quotaWindow, ...route }) => route)
+  await scheduled[2].fn()
+  assert.equal(ex.state.runtime.length, 3)
+  assert.ok(ex.state.writes > writesBeforeMetadataRepair, 'same route order with a missing runway factor must be refreshed')
+  assert.ok(ex.state.runtime.find(route => route.model === 'kimi-k3.2-flash').sustainabilityFactor < 1)
   assert.equal(scheduled.length >= 2, true)
   dispose()
 })
