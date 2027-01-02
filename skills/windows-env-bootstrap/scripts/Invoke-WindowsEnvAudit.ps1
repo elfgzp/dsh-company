@@ -716,10 +716,10 @@ foreach ($prof in $profileList) {
         if ($routes -eq '[]' -or $routes -eq '') {
             if ($rrInstalled) {
                 Add-Result 'BROKEN' 'DSH' '退避 routes 配置' ("routes=" + $routes + "（插件已装但没配路由）") `
-                    'PLAYBOOK D-4：routes 为空等于没装退避；写两条互为退避的模型'
+                    'PLAYBOOK D-4：routes 为空等于没装退避；按性价比候选池下发有序 routes'
             } else {
                 Add-Result 'SKIP' 'DSH' '退避 routes 配置' ("插件未安装于本 profile，routes 检查跳过；当前 routes=" + $routes) `
-                    'PLAYBOOK D-4：先装 dsh-model-round-robin，再写两条互为退避的模型'
+                    'PLAYBOOK D-4：先装 dsh-model-round-robin 0.2.2，再按候选池下发有序 routes'
             }
         } else {
             Add-Result 'OK' 'DSH' '退避 routes 配置' ("routes=" + $routes) ''

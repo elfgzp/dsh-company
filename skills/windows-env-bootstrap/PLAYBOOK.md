@@ -206,6 +206,9 @@
 - 最小修复（需授权，改 `cordis.patch.yml` 的覆盖行）：写全四个字段
   `enabled` / `routes` / `defaultCooldownMs` / `includeSubagents`，
   且 `id` 必须正好是 `dsh-model-round-robin`、全文件内唯一。
+  `routes` 按 K 降序取自候选池头部（当前 8 条：`hy4std` → `hy4.1-flash` →
+  `kimi-k3.2-flash` → …，见 `skills/model-backoff-cost/references/candidate-pool.md`），
+  每条可带 `score` / `cost` / `value` / `reliability` 元信息供运行层算 K。
 - 校验：改完回读 `dsh --profile <p> --dump-config`，确认 `routes` 非空且没有重复 id。
 
 ### D-5 退避配置体检（routes 合法 / echo / 时区修复 / 依赖钉版 / 冷却字段）
@@ -215,7 +218,7 @@ routes 非空之后再按 E-2~E-7 逐项排除。
 
 | 检查项 | BROKEN 证据 | 含义 | 最小修复（需授权） |
 |---|---|---|---|
-| E-1 `routes 非空` | `routes=[]` | 插件对每个请求直接放行，等于没装退避 | 写两条互为退避的模型（见 D-4） |
+| E-1 `routes 非空` | `routes=[]` | 插件对每个请求直接放行，等于没装退避 | 按性价比候选池下发有序 routes，字段写全（见 D-4） |
 | E-2 `route id 在白名单` | `不在白名单: <id>` | 执行器**不校验 id**，写错会被照单全收然后静默路由到空处 | 换成内网在线目录里的真实 id |
 | E-3 `echo 未误入` | `routes 里出现: echo` | 违反用户禁用令（即使 x0.00 内部免费） | 移除 echo |
 | E-4 `顾问/工具/图像模型未入池` | `routes 里出现: gpt-*-astra / auto / codewise-*` | astra 是顾问专用禁止自动切换；工具类与图像模型不是固定候选 | 移除这些 id |
@@ -225,7 +228,8 @@ routes 非空之后再按 E-2~E-7 逐项排除。
 
 - 模型 id 白名单来自 `skills/model-backoff-cost/references/allowlist.json`
   （2027-01-02 性价比池实算：42 条自动池；`echo` 在排除清单里，astra 在顾问池里）。
-- 已验证的钉版：`github:elfgzp/dsh-model-round-robin#c0e5a2d920e74f6c99ba774c6787d40cf4a839b2`
+- 现行钉版：`github:elfgzp/dsh-model-round-robin#963368884c06a15c390f266cc7299db613f9d3f5`（0.2.2）；
+  历史修复起点 `c0e5a2d920e74f6c99ba774c6787d40cf4a839b2` 的时区文件内容未变，但勿再钉回旧版。
   （`lib/reset-time.js` sha256 = `9e9da7b755b269c7ee3504acf1b0715646f9e5ae02b19402424b4f70b1a7abc0`，
   `ZONE_AFTER_STAMP` 命中 2）。
 - 校验：改完回读 `dsh --profile <p> --dump-config`，再跑一次本脚本确认 E 节全 OK。

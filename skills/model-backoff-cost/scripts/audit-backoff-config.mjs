@@ -306,7 +306,7 @@ export function audit(options) {
   // 2. routes 非空。
   if (routes.length === 0) {
     add('BLOCKED', 'routes 非空', `routes=[] （${patchPath}）`,
-      'routes 为空 → 插件对每个请求直接放行，等于没装退避；写两条互为退避的模型')
+      'routes 为空 → 插件对每个请求直接放行，等于没装退避；按性价比候选池下发有序 routes（见 skills/model-backoff-cost/references/candidate-pool.md）')
   } else {
     add('OK', 'routes 非空', `routes=${routes.map(r => `${r.provider}/${r.model}`).join(' -> ')}`, '')
   }

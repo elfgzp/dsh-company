@@ -108,7 +108,7 @@ DSH 安装目录与版本 / live profile 线索 / 每个 profile 的依赖三件
 | `pnpm 不在 PATH` 但 `corepack` 可用 | 依赖装在 corepack 里 | `corepack enable`（需授权）或直接 `corepack pnpm` |
 | `Get-CimInstance Win32_Process` → `拒绝访问` | 会话权限受限 | 改 `Get-Process` / `NtQueryInformationProcess` |
 | `wmic` → `Alias not found` | wmic 已废弃 | 改 `Get-Process` |
-| `routes: []`（退避覆盖行） | 退避等于没装 | 写两条互为退避的模型，字段写全 |
+| `routes: []`（退避覆盖行） | 退避等于没装 | 按性价比候选池下发有序 routes，字段写全 |
 | `不在白名单: hy4`（退避 route id） | 执行器不校验 id，静默路由到空处 | 改成 `hy4std`（内网真实 id） |
 | `ZONE_AFTER_STAMP 命中 0 次` | 429 冷却按本机时区算 | 依赖钉到带时区修复的 commit |
 | `依赖没有 40 位 sha` | 下次 install 覆盖回旧版 | 钉到 40 位 commit sha |

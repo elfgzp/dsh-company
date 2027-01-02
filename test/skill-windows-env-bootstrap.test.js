@@ -150,7 +150,8 @@ test('the playbook gives a repair recipe for every backoff finding', () => {
     assert.ok(playbook.includes(id), `PLAYBOOK.md must document ${id}`)
   }
   assert.match(playbook, /### D-5 退避配置体检/, 'the backoff health section needs its own recipe')
-  assert.match(playbook, /c0e5a2d920e74f6c99ba774c6787d40cf4a839b2/, 'the known good pin must be recorded')
+  assert.match(playbook, /963368884c06a15c390f266cc7299db613f9d3f5/, 'the current 0.2.2 pin must be recorded')
+  assert.match(playbook, /c0e5a2d920e74f6c99ba774c6787d40cf4a839b2/, 'the historical fix pin must be recorded')
   assert.match(playbook, /9e9da7b755b269c7ee3504acf1b0715646f9e5ae02b19402424b4f70b1a7abc0/, 'the known good file hash must be recorded')
 })
 
