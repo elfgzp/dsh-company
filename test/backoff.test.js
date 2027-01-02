@@ -107,12 +107,14 @@ test('the snapshot a caller reads never carries provider free text', () => {
 
 test('route policy preserves only bounded runway metadata across validation and snapshots', () => {
   const route = { provider, model: 'hy4std', score: 40, cost: 0.1, value: 4, reliability: 0.8,
+    policyRateLimitHits: 2,
     sustainabilityFactor: 0.25, sustainabilityStatus: 'at-risk', runwayMs: 30000,
     quotaResetAt: 123000, quotaWindow: 'independent-window', internal: true,
     providerMessage: 'must not cross the boundary' }
   const planned = planRoutes({ routes: [route] })
   assert.equal(planned.ok, true)
   assert.equal(planned.routes[0].sustainabilityFactor, 0.25)
+  assert.equal(planned.routes[0].policyRateLimitHits, 2)
   assert.equal(planned.routes[0].quotaWindow, 'independent-window')
   assert.equal('providerMessage' in planned.routes[0], false)
   const invalid = planRoutes({ routes: [{ ...route, sustainabilityFactor: 1.5 }] })

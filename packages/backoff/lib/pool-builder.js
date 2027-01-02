@@ -189,6 +189,7 @@ export function routesOf(pool, limit = 8) {
     value: Number.isFinite(row.V) ? row.V
       : (Number.isFinite(row.K) && Number.isFinite(row.R) && row.R > 0 ? row.K / row.R : undefined),
     reliability: Number.isFinite(row.R) ? row.R : undefined,
+    policyRateLimitHits: Number.isSafeInteger(row.recent429) && row.recent429 >= 0 ? row.recent429 : undefined,
     strategyScored: true,
     ...(row.estimated ? { estimated: true } : {}),
     ...(row.internal ? { internal: true } : {}),

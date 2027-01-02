@@ -37,10 +37,12 @@ const text = value => typeof value === 'string' && value.trim().length > 0 && va
 
 function routeView(entry) {
   const route = { provider: entry.provider, model: entry.model }
-  for (const key of ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor']) {
+  for (const key of ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor', 'policyRateLimitHits']) {
     const value = entry[key]
     const valid = key === 'sustainabilityFactor'
       ? Number.isFinite(value) && value >= 0 && value <= 1
+      : key === 'policyRateLimitHits'
+        ? Number.isSafeInteger(value) && value >= 0 && value <= 1000
       : Number.isFinite(value) && value >= 0
     if (typeof value === 'number' && valid) route[key] = value
   }
@@ -113,10 +115,12 @@ export function planRoutes(policy, options = {}) {
     if (seen.has(key)) return { ok: false, reason: 'duplicate-model' }
     seen.add(key)
     const route = { provider, model }
-    for (const key of ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor']) {
+    for (const key of ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor', 'policyRateLimitHits']) {
       const value = entry[key]
       const valid = key === 'sustainabilityFactor'
         ? Number.isFinite(value) && value >= 0 && value <= 1
+        : key === 'policyRateLimitHits'
+          ? Number.isSafeInteger(value) && value >= 0 && value <= 1000
         : Number.isFinite(value) && value >= 0
       if (typeof value === 'number' && valid) route[key] = value
     }

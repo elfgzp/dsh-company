@@ -113,7 +113,7 @@ function readLiveMetadata(service) {
 
 function routeMetadata(rows) {
   return JSON.stringify((Array.isArray(rows) ? rows : []).map(row => ({
-      provider: row.provider, model: row.model, score: row.score, cost: row.cost, value: row.value,
+      provider: row.provider, model: row.model, score: row.score, cost: row.cost, value: row.value, policyRateLimitHits: row.policyRateLimitHits,
       reliability: row.reliability, estimated: row.estimated, internal: row.internal, unrated: row.unrated,
       strategyScored: row.strategyScored,
       sustainabilityFactor: row.sustainabilityFactor, sustainabilityStatus: row.sustainabilityStatus,

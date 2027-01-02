@@ -24,7 +24,7 @@ export const SETTINGS_NS = 'dsh-model-round-robin'
 export const AUDIT_PATH = ['state', 'company', 'backoff-audit.jsonl']
 
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const routeMetadataKeys = ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor',
+const routeMetadataKeys = ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor', 'policyRateLimitHits',
   'sustainabilityStatus', 'runwayMs', 'quotaResetAt', 'quotaWindow', 'estimated', 'internal', 'unrated', 'strategyScored']
 function storedRoute(entry) {
   const row = { provider: entry.provider, model: entry.model }
@@ -35,6 +35,8 @@ function storedRoute(entry) {
     if (['estimated', 'internal', 'unrated', 'strategyScored'].includes(key)) { if (value === true) row[key] = true; continue }
     const valid = key === 'sustainabilityFactor'
       ? Number.isFinite(value) && value >= 0 && value <= 1
+      : key === 'policyRateLimitHits'
+        ? Number.isSafeInteger(value) && value >= 0 && value <= 1000
       : Number.isFinite(value) && value >= 0
     if (value !== undefined && typeof value === 'number' && valid) row[key] = value
   }
