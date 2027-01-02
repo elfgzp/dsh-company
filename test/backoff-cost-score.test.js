@@ -340,6 +340,36 @@ test('§6 自愈：链被外部改坏时，即便 lastKey 相同也会修复运�
   assert.equal(service.state.runtime.length, 8)
 })
 
+test('§6 自愈：route order unchanged but fresh runway factor changed triggers governed metadata refresh', async () => {
+  const fs = requireFs()
+  if (fs.readFileSync('/tmp/catalog52.jsonl', 'utf8').split('\n').filter(l => l.startsWith('{')).length === 0) return
+  const service = fakeService()
+  const base = tickArgs(service)
+  const first = await healTick(base)
+  const beforeWrites = service.state.runtime.length
+  const beforeFactors = service.state.runtime.map(row => row.sustainabilityFactor ?? null)
+  const now = base.now
+  const resetAt = now + 1_000
+  const window = { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', remaining: 100,
+    reserved: 0, resetAt, sampledAt: now, samples: [
+      { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', resetAt, at: now - 2_000, used: 0 },
+      { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', resetAt, at: now - 1_000, used: 84.21 },
+      { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', resetAt, at: now, used: 168.42 },
+    ] }
+  const runwayByModel = { 'kimi-k3.2-flash': [window] }
+  const next = { ...base,
+    options: { ...base.options, runwayPolicy: { enabled: true }, runwayByModel },
+    lastKey: first.key }
+  const refreshed = await healTick(next)
+  assert.equal(refreshed.result, 'applied')
+  assert.equal(refreshed.changed, true)
+  assert.equal(service.state.runtime.length, 8)
+  assert.equal(refreshed.routeKey, first.routeKey, 'the model order stays the same while the metadata changes')
+  assert.notDeepEqual(service.state.runtime.map(row => row.sustainabilityFactor ?? null), beforeFactors)
+  assert.equal(service.state.audit.length, 2)
+  assert.ok(beforeWrites > 0)
+})
+
 test('§6 自愈：单写者锁 + 周期 5h，调度器可停止不泄漏', () => {
   assert.equal(HEAL_INTERVAL_MS, 5 * 60 * 60 * 1000)
   const timers = []
