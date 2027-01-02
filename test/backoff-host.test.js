@@ -268,3 +268,41 @@ test('without the settings service the write stays runtime-only and says so', as
   assert.deepEqual(executor.state.routes, [std])
   assert.equal(service.config(), undefined)
 })
+
+// 预算部工具面必须能设置整条性价比链，而不只是最初的两条内部模型。
+test('the owner write accepts the cost-score chain when a pool file exists', async () => {
+  const root = home()
+  const executor = executorService()
+  const poolDir = join(root, 'state', 'company')
+  mkdirSync(poolDir, { recursive: true })
+  const chain = ['hy4std', 'hy4.1-flash', 'kimi-k3.2-flash', 'glm-5.3-flash-ioa',
+    'gpt-6-luna', 'deepseek-v4.1-flash-ioa', 'mimo-v2.6-pro', 'glm-5.3-flashx-ioa']
+  writeFileSync(join(poolDir, 'backoff-pool.v1.json'), JSON.stringify({
+    routes: chain.map(model => ({ provider, model })),
+    pool: chain.map(model => ({ id: model, mult: 0.1, S: 30, K: 1 })),
+  }))
+  const ctx = hostCtx(executor, root)
+  const service = createBackoffService(ctx)
+  const models = service.catalog?.()[provider] ?? []
+  assert.deepEqual(models, chain)
+  const result = await service.setRoutes({ provider, models: chain },
+    { actor: 'local_ai_16570', reason: 'budget cost-score chain' })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.changed, true)
+  assert.deepEqual(executor.state.routes.map(r => r.model), chain)
+  // 池外模型仍要拒绝，不能因为开放了候选池就丢掉白名单。
+  const denied = await service.setRoutes({ provider, models: ['echo'] },
+    { actor: 'local_ai_16570', reason: 'must be refused' })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'unknown-model')
+})
+
+test('without a pool file the owner write keeps the two-model baseline', async () => {
+  const root = home()
+  const executor = executorService()
+  const service = createBackoffService(hostCtx(executor, root))
+  assert.deepEqual(service.catalog()[provider], ['hy4.1-flash', 'hy4std'])
+  const denied = await service.setRoutes({ provider, models: ['kimi-k3.2-flash'] },
+    { actor: 'local_ai_16570', reason: 'outside baseline' })
+  assert.equal(denied.reason, 'unknown-model')
+})

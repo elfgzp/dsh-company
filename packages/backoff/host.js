@@ -9,7 +9,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { applyPolicy, assertAction, clearCooldown, readSnapshot } from './index.js'
+import { applyPolicy, assertAction, clearCooldown, readSnapshot, KNOWN_MODELS, KNOWN_PROVIDERS } from './index.js'
 
 /** The ctx key of the executor's Remote service. */
 export const EXECUTOR_KEY = 'ModelRoundRobinService'
@@ -87,6 +87,9 @@ export function createBackoffService(ctx, options = {}) {
   const target = options.target ?? 'default'
   const writers = options.writers ?? (() => readWriters(ctx))
   const audit = record => writeAudit(ctx, record)
+  // 候选池文件由策略层 5h 自愈维护：预算部的受控写入白名单跟着实算链走，
+  // 不写死模型清单。没有池文件时回落到最初的两模型基线。
+  const catalog = options.catalog ?? (() => readPoolCatalog(dshHome(ctx)))
   // The executor is read live from the service registry. A Host that does not
   // publish it simply has no backoff channel, and every write is refused.
   const executor = () => {
@@ -170,10 +173,14 @@ export function createBackoffService(ctx, options = {}) {
     async setRoutes(policy, meta = {}) {
       const service = backoffTarget()
       if (service === undefined) return { ok: false, reason: 'executor-unavailable' }
+      const allowed = catalog()
       return applyPolicy(service, {
         policy, actor: meta?.actor, reason: meta?.reason, audit, target,
+        options: { providers: KNOWN_PROVIDERS, catalog: allowed },
       })
     },
+    /** 本次受控写入允许的模型 id（按 provider）。 */
+    catalog() { return catalog() },
     /**
      * Clear the cooldown of one model, or of every model.
      *
@@ -201,6 +208,24 @@ const models = { type: 'array', items: { type: 'string', minLength: 1, maxLength
 const output = {
   schema: { type: 'object', additionalProperties: true },
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+}
+
+
+/** 从候选池文件读出受控写入白名单；缺文件或非法形状时回落基线。 */
+function readPoolCatalog(home) {
+  let data
+  try { data = JSON.parse(readFileSync(join(home, ...['state', 'company', 'backoff-pool.v1.json']), 'utf8')) }
+  catch { return { ...KNOWN_MODELS } }
+  const routes = Array.isArray(data?.routes) ? data.routes : []
+  const allowed = {}
+  for (const entry of routes) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+    if (!KNOWN_PROVIDERS.includes(entry.provider)) continue
+    if (!Array.isArray(allowed[entry.provider])) allowed[entry.provider] = []
+    if (!allowed[entry.provider].includes(entry.model)) allowed[entry.provider].push(entry.model)
+  }
+  return Object.keys(allowed).length > 0 ? allowed : { ...KNOWN_MODELS }
 }
 
 /**
