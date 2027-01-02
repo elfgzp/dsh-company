@@ -212,6 +212,25 @@ const output = {
  * @returns {() => void} the disposer.
  */
 export function registerBackoffTools(ctx, service) {
+  // 老宿主（DevCloud 的 0.4.0-rc.2）用 Cordis `inject('tools')` 才允许读 ctx.tools。
+  // 不注入就访问会抛 `cannot get property "tools" without inject`，整条公司插件链
+  // 卡在 pending。新版宿主没有 inject 或注入为 no-op，行为保持原样。
+  try {
+    if (typeof ctx?.inject === 'function') {
+      const injected = ctx.inject(['tools'])
+      if (injected && typeof injected.then === 'function') {
+        let release = () => {}
+        injected.then(() => { release = registerBackoffToolsNow(ctx, service) })
+          .catch(() => { /* 注入失败按无工具面处理，不阻塞其它公司插件。 */ })
+        return () => { try { release() } catch { /* 已释放 */ } }
+      }
+    }
+  } catch { /* 同上 */ }
+  return registerBackoffToolsNow(ctx, service)
+}
+
+/** 真正做注册的那半（ctx.tools 已可读）。 */
+function registerBackoffToolsNow(ctx, service) {
   const releases = []
   const tools = new Map()
   const definitions = {
