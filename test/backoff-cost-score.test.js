@@ -271,12 +271,13 @@ test('separate quota pools are not combined; the strictest window determines run
   assert.equal(result.poolId,'hy41-pool')
 })
 
+
 // 自愈：幂等 / 仅变化下发 / 降级不空转 / 审计。
 function fakeService() {
   const state = { cfg: [], rev: 0, runtime: [], audit: [], notices: [] }
   return {
     state,
-    snapshot: () => ({ routes: state.runtime.map(r => ({ provider: r.provider, model: r.model })), models: [], defaults: {} }),
+    snapshot: () => ({ routes: state.runtime.map(r => ({ ...r })), models: [], defaults: {} }),
     readConfig: () => ({ routes: state.cfg.map(r => ({ ...r })), revision: state.rev }),
     writeConfig: async (routes, revision) => {
       if (revision !== state.rev) return { ok: false }

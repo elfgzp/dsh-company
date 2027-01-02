@@ -143,7 +143,7 @@ import { createBackoffService, registerBackoffTools } from '@elfgzp/dsh-company/
 |---|---|---|
 | 数据层 | 内网模型目录 `credits` + `~/.dsh/native-collab/model-ratings.json` | 倍率 M、评分 S |
 | 策略层（预算部） | `packages/backoff/lib/*` | 算 K、生成有序候选池、下发 routes、审计 |
-| 运行层 | `dsh-model-round-robin` 0.2.0 | 冷却记账、失败分级、运行时选下一个 |
+| 运行层 | `dsh-model-round-robin` 0.2.2 | 冷却记账、失败分级、运行时选下一个、消费可选续航因子 |
 
 ### 公式与排除
 ```
@@ -163,12 +163,24 @@ K = V × R                 排序：K 降序 → 倍率低 → S 高 → 恢复�
 **不自愈下发、不空转**：内部池全冷却时运行层报 `NO_AVAILABLE_MODEL` 并写审计。
 评分快照超过 12h → R×0.90；不可读 → 评分不可算 → 降级。
 
+续航只接受显式 opt-in 的策略快照。实际执行使用状态/因子时仍按同池、同窗口的已核验
+数据预测。由于尚无经确认的生产快照写入者，默认只展示 `unknown`，`applyFactor` 缺省
+false，不改当前 8 条优先链。
+
 ### 自愈调度（5h 同频）
 `lib/heal-scheduler.js` 的 `healTick()`：周期重算 → 算有序链幂等键
 （`fnv1a` over `v<version>:<chain>`）→ 与 `lastKey` 及运行态链比对 →
 **仅链变化才调用 `applyPolicy`**（内部已有单写者锁、写前读回、写后核对、不符自动回滚、审计 JSONL）。
 白名单由本次实算候选池派生，不写死模型清单，避免执行器把错 id 静默路由到空处。
 房间通报只报增量；降级 tick 只发只读建议与声明，不写配置。
+
+额度续航输入由预算/可信采集适配器可选提供：`<DSH_HOME>/state/company/quota-runway.v1.json`，
+内容 `{version:1,sampledAt:<epoch ms>,applyFactor:false,models:{<model-id>:[<window>]}}`。
+每个窗口必须沿用 `quota-runway.js` 的完整 poolId/windowId/unit/resetAt/sample/remaining/reserved
+契约，不能用 Codex 订阅窗代替腾讯内网模型积分窗，也不能把 hy4 与 hy4.1-flash 合池。
+快照超过 10 分钟或格式/来源未验证时按未知处理。只有预算部与机主明确核验数据源并
+把 `applyFactor` 置为 true，续航因子才参与调序；默认只提供状态元数据。该文件目前没有
+已验证的生产写入者，不能宣称线上自动调序已启用。
 
 ### 验收口径（缺证据按未完成计）
 - 配置落盘 + 宿主重启加载证据；

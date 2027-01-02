@@ -19,6 +19,7 @@ export const DEFAULT_SOURCES = Object.freeze({
   ratings: ['native-collab', 'model-ratings.json'],
   pool: ['state', 'company', 'backoff-pool.v1.json'],
   quota: ['state', 'company', 'quota-availability.json'],
+  runway: ['state', 'company', 'quota-runway.v1.json'],
 })
 
 /** 把 jsonl 或 JSON 数组读成目录数据；读不到返回 undefined。 */
@@ -51,6 +52,18 @@ export function readQuotaAvailability(home, paths = DEFAULT_SOURCES) {
   } catch { return false }
 }
 
+/** Read the strategy-owned quota forecast snapshot; stale or malformed is unknown. */
+export function readQuotaRunway(home, paths = DEFAULT_SOURCES, now = Date.now()) {
+  const file = join(home, ...(paths.runway ?? DEFAULT_SOURCES.runway))
+  try {
+    const snapshot = JSON.parse(readFileSync(file, 'utf8'))
+    if (!snapshot || snapshot.version !== 1 || !Number.isSafeInteger(snapshot.sampledAt) ||
+        now < snapshot.sampledAt || now - snapshot.sampledAt > 10 * 60_000 ||
+        !snapshot.models || typeof snapshot.models !== 'object' || Array.isArray(snapshot.models)) return undefined
+    return { models: snapshot.models, applyFactor: snapshot.applyFactor === true }
+  } catch { return undefined }
+}
+
 /**
  * 造一次 tick 的输入（只读，不写盘）。
  *
@@ -75,11 +88,14 @@ export function selfHealRequest(options = {}) {
   }
   const quotaAvailable = options.quotaAvailable === true ||
     (options.quotaAvailable === undefined && readQuotaAvailability(home, paths))
+  const runway = options.runwaySnapshot ?? readQuotaRunway(home, paths, now)
+  const runwayByModel = options.runwayByModel ?? runway?.models ?? {}
+  const applyRunwayFactor = options.applyRunwayFactor === true || runway?.applyFactor === true
   // 目录/评分缺任一份时不猜数据：用已落盘策略池的 routes 作只读源，
   // 让 healTick 走降级判定；评分不可读时 buildPool 会返回 ratings-unavailable。
   return {
     source: source?.ratings ? source : { catalog: [], ratings: pool?.ratings },
-    options: { quotaAvailable, now },
+    options: { quotaAvailable, now, runwayByModel, runwayPolicy: { enabled: applyRunwayFactor } },
     now,
     actor: options.actor ?? 'budget-self-heal',
     reason: options.reason ?? '5h 同频自愈重算',
@@ -126,6 +142,13 @@ export function mountSelfHeal(ctx, service, options = {}) {
             advice: built.advice?.map(row => row.id) ?? [] }
         } else {
           const routes = routesOf(built.pool, 8)
+          const metadataOf = list => JSON.stringify(list.map(route => ({
+            model: route.model, score: route.score, cost: route.cost, value: route.value, reliability: route.reliability,
+            sustainabilityFactor: route.sustainabilityFactor,
+            sustainabilityStatus: route.sustainabilityStatus, runwayMs: route.runwayMs,
+            quotaResetAt: route.quotaResetAt, quotaWindow: route.quotaWindow,
+          })))
+          const metadataSignature = metadataOf(routes)
           const key = chainKey(routes.map(row => ({ provider: row.provider, id: row.model })), 1)
           const live = (() => {
             let raw
@@ -134,10 +157,16 @@ export function mountSelfHeal(ctx, service, options = {}) {
             return chainKey(list.filter(r => r && typeof r.provider === 'string' && typeof r.model === 'string')
               .map(r => ({ provider: r.provider, id: r.model })), 1)
           })()
-          if (lastKey === key && (live === null || live === key)) {
+          const liveMetadata = (() => {
+            try {
+              const list = service.snapshot?.()?.routes
+              return Array.isArray(list) ? metadataOf(list) : null
+            } catch { return null }
+          })()
+          if (lastKey === key && live === key && liveMetadata === metadataSignature) {
             result = { ok: true, changed: false, result: 'unchanged', built, key }
           } else {
-            const outcome = await service.setRoutes({ provider: built.provider, models: routes.map(r => r.model) },
+            const outcome = await service.setRoutes({ routes },
               { actor: base.actor, reason: base.reason })
             result = { ok: outcome.ok, changed: outcome.changed === true,
               result: outcome.ok ? (outcome.changed ? 'applied' : 'unchanged') : outcome.reason, outcome, built, key }

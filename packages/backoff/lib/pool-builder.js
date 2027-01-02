@@ -130,13 +130,13 @@ export function buildPool(source, options = {}) {
   let pool = rankPool(scored)
   const runway = []
   const runwayPolicy = { ...DEFAULT_RUNWAY_POLICY, ...(options.runwayPolicy ?? {}) }
-  if (runwayPolicy.enabled === true) {
+  if (options.runwayByModel !== undefined) {
     const factsByModel = options.runwayByModel ?? {}
     pool = rankPool(pool.map(row => {
       const assessment = assessModelQuotaRunway(factsByModel[row.id], Number.isSafeInteger(options.now) ? options.now : Date.now(),
         { ...DEFAULT_RUNWAY_POLICY, ...runwayPolicy })
       const adjusted = { ...row, sustainabilityStatus: assessment.status }
-      if (assessment.status === 'at-risk' && Number.isFinite(assessment.factor)) {
+      if (runwayPolicy.enabled === true && assessment.status === 'at-risk' && Number.isFinite(assessment.factor)) {
         adjusted.sustainabilityFactor = assessment.factor
         adjusted.K = row.K * assessment.factor
       }
@@ -186,7 +186,8 @@ export function routesOf(pool, limit = 8) {
     model: row.model ?? row.id,
     score: Number.isFinite(row.S) ? row.S : undefined,
     cost: Number.isFinite(row.mult) ? row.mult : undefined,
-    value: Number.isFinite(row.K) ? row.K : undefined,
+    value: Number.isFinite(row.V) ? row.V
+      : (Number.isFinite(row.K) && Number.isFinite(row.R) && row.R > 0 ? row.K / row.R : undefined),
     reliability: Number.isFinite(row.R) ? row.R : undefined,
     ...(row.estimated ? { estimated: true } : {}),
     ...(row.internal ? { internal: true } : {}),
