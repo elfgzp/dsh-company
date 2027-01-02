@@ -73,7 +73,8 @@
     "packages/recovery/index.js",
     "packages/projects/index.js",
     "packages/projects/registry.js",
-    "packages/sessions/index.js"
+    "packages/sessions/index.js",
+    "packages/backoff/lib/*.js"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
