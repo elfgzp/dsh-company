@@ -335,3 +335,21 @@ test('tools are registered through the injected tools service', async () => {
   assert.equal(registry.scopes.length, 1)
   assert.equal(registry.scopes[0].getAll({ id: 'local_ai_16570' }).length, 3)
 })
+
+// HTalk 的 DSH 执行器可能把 agent 身份放在 name/agentId 字段里。
+test('writer admission accepts the identity fields DSH passes for an agent', async () => {
+  const root = home()
+  const executor = executorService()
+  mkdirSync(join(root, 'state', 'company'), { recursive: true })
+  writeFileSync(join(root, 'state', 'company', 'backoff-writers.json'), JSON.stringify(['local_ai_16570']))
+  const service = createBackoffService(hostCtx(executor, root))
+  const registered = []
+  const ctx = { ...hostCtx(executor, root), tools: { include(scope) { registered.push(scope); return () => {} } } }
+  registerBackoffTools(ctx, service)
+  const scope = registered[0]
+  for (const shape of [{ name: 'local_ai_16570' }, { agentId: 'local_ai_16570' },
+    { id: 'local_ai_16570' }, { agent: { id: 'local_ai_16570' } }]) {
+    assert.equal(scope.getAll(shape).length, 3, JSON.stringify(shape))
+  }
+  assert.equal(scope.getAll({ name: 'someone-else' }).length, 0)
+})

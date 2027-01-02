@@ -284,11 +284,9 @@ function registerBackoffToolsNow(ctx, service) {
         if (!plain(input) || !parameters.required.every(key => Object.hasOwn(input, key))) {
           return { ok: false, reason: 'bad-request' }
         }
-        const agent = exec?.agent?.id
-        const allowed = service.writers()
-        if (typeof agent !== 'string' || !allowed.includes(agent)) {
-          return { ok: false, reason: 'not-authorized' }
-        }
+        const id = writerId(exec?.agent)
+        if (id === undefined) return { ok: false, reason: 'not-authorized' }
+        const agent = id
         try {
           if (name === 'company_backoff_snapshot') return service.snapshot()
           if (name === 'company_backoff_set_routes') {
@@ -301,6 +299,14 @@ function registerBackoffToolsNow(ctx, service) {
       },
     })
   }
+  // HTalk 的 DSH 执行器在不同版本里把 agent 身份放在 id / name / agentId /
+  // 嵌套 agent.id；只要其中一个精确命中机主名单就放行，不放宽到模糊匹配。
+  const writerId = agent => {
+    if (typeof agent !== 'object' || agent === null) return undefined
+    const candidates = [agent.id, agent.name, agent.agentId, agent.agent?.id]
+    return candidates.find(id => typeof id === 'string' && service.writers().includes(id))
+  }
+  const admitted = agent => writerId(agent) !== undefined
   // A Host without a tool registry offers no tool surface at all.
   if (typeof ctx?.tools?.include !== 'function' && typeof ctx?.tools?.register !== 'function') {
     return () => {}
@@ -310,13 +316,9 @@ function registerBackoffToolsNow(ctx, service) {
       releases.push(ctx.tools.include({
         get: (name, agent) => {
           if (!tools.has(name)) return undefined
-          const id = agent?.id
-          return typeof id === 'string' && service.writers().includes(id) ? tools.get(name) : undefined
+          return admitted(agent) ? tools.get(name) : undefined
         },
-        getAll: agent => {
-          const id = agent?.id
-          return typeof id === 'string' && service.writers().includes(id) ? [...tools.values()] : []
-        },
+        getAll: agent => admitted(agent) ? [...tools.values()] : [],
       }))
     } else {
       for (const tool of tools.values()) {
