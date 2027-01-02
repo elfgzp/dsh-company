@@ -77,7 +77,8 @@
     "packages/projects/registry.js",
     "packages/sessions/index.js",
     "packages/backoff/lib/*.js",
-    "packages/backoff/self-heal.js"
+    "packages/backoff/self-heal.js",
+    "packages/backoff/lib/quota-runway.js"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
