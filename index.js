@@ -7,7 +7,8 @@ import { openLoop } from './packages/loop/index.js'
 import { createFlowFeed, observeFlows } from './packages/flowboard/index.js'
 import { inspectHopper } from './packages/hopper/index.js'
 import { openInbox } from './packages/events/index.js'
-import { boardRoute, createWorkspace } from './packages/host/index.js'
+import { backoffRoute, boardRoute, createWorkspace } from './packages/host/index.js'
+import { createBackoffService, registerBackoffTools } from './packages/backoff/host.js'
 import { renderBoard } from './packages/board/index.js'
 import { plan } from './packages/planner/index.js'
 import { quoteRoutes } from './packages/budget/index.js'
@@ -23,6 +24,10 @@ export function apply(ctx) {
   const workspace = createWorkspace()
   let binding
   const listeners = new Set()
+  // The company flow owns the infrastructure backoff rules of this machine.
+  // The executor is the Host-side Remote service of dsh-model-round-robin, so
+  // no socket and no second process are involved.
+  const backoff = createBackoffService(ctx)
   const change = () => {
     for (const fn of [...listeners]) {
       try { Promise.resolve(fn()).catch(()=>{}) } catch {}
@@ -30,7 +35,7 @@ export function apply(ctx) {
   }
   const service = Object.freeze({
     version: 1, openLoop, openTransferQueue, observeFlows, inspectHopper, openInbox, plan, assessCard, openJournal, isRunning,
-    observeSession, followAttempt, quoteRoutes,
+    observeSession, followAttempt, quoteRoutes, backoff,
     onFlowChange(fn) {
       if (typeof fn !== 'function') throw new TypeError('Expected listener')
       listeners.add(fn)
@@ -83,6 +88,11 @@ export function apply(ctx) {
       flowMissing: summary?.flows.filter(row => row.missingReport).length }, tasks)
   }
   ctx.effect(() => ctx.reflect.provide(provide, service), 'company: policies')
+  // The board is the primary page, so it is registered last: a Host that keeps
+  // only the most recent route still serves the board.
+  ctx.effect(() => ctx.webServer.register(backoffRoute(backoff, ctx.connection)),
+    'company: owner backoff')
   ctx.effect(() => ctx.webServer.register(boardRoute(workspace, render, ctx.connection)),
     'company: owner board')
+  ctx.effect(() => registerBackoffTools(ctx, backoff), 'company: backoff tools')
 }

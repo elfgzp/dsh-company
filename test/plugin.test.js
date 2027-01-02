@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as plugin from '../index.js'
 
-test('a DSH host exposes one service and a read-only board, with no implicit jobs', async () => {
+test('a DSH host exposes one service, a read-only board and an owner backoff route, with no implicit jobs', async () => {
   const services = {}
   const routes = []
   const cleanup = []
@@ -11,15 +11,28 @@ test('a DSH host exposes one service and a read-only board, with no implicit job
     reflect: { provide(k, v) { services[k] = v; return () => delete services[k] } },
     webServer: { register(route) { routes.push(route); return () => routes.pop() } }
   })
-  assert.equal(routes.length, 1)
+  assert.equal(routes.length, 2)
   assert.equal(services.companyPolicies.version, 1)
+  const board = routes.find(route => route.path === '/plugins/company-policies/board')
+  const backoff = routes.find(route => route.path === '/plugins/company-policies/backoff')
+  assert.ok(board)
+  assert.ok(backoff)
   const off = services.companyPolicies.registerView(() => ({
     mode: 'shadow', cards: [{ id: 'demo', title: 'Example card', status: 'blocked' }]
   }))
   const res = { setHeader() {}, end(value) { this.body = value } }
-  await routes[0].handler({ method: 'GET' }, res, { principal: { kind: 'owner' } })
+  await board.handler({ method: 'GET' }, res, { principal: { kind: 'owner' } })
   assert.equal(res.statusCode, 200)
   assert.ok(res.body.includes('Example card'))
+  // The backoff route is owner-only and refuses a caller that is not the owner.
+  const denied = { setHeader() {}, end(value) { this.body = value } }
+  await backoff.handler({ method: 'GET' }, denied, { principal: { kind: 'guest' } })
+  assert.equal(denied.statusCode, 403)
+  // Without the executor mounted the route reports that it cannot serve.
+  const missing = { setHeader() {}, end(value) { this.body = value } }
+  await backoff.handler({ method: 'GET' }, missing, { principal: { kind: 'owner' } })
+  assert.equal(missing.statusCode, 200)
+  assert.equal(JSON.parse(missing.body).reason, 'executor-unavailable')
   off()
   for (const dispose of cleanup.reverse()) dispose()
   assert.equal(routes.length, 0)
@@ -32,7 +45,7 @@ test('optional flow summaries are linked without dispatch and never prove active
     effect(fn) { fn() },
     inject(names, fn) { if (names.includes('flowboardSources')) integration = fn },
     reflect: { provide(k, v) { service = v } },
-    webServer: { register(route) { read = route } }
+    webServer: { register(route) { if (route.path.endsWith('/board')) read = route } }
   })
   let notify
   off = integration({ flowboardSources: {
