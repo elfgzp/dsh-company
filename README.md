@@ -75,6 +75,21 @@ dsh plugin --profile trial add "link:$PWD"
 
 页面离开 DSH 时只支持浏览快照。没有可信绑定时保留原有只读流程。单独的目录匹配、会话标题或运行信号都不能生成执行证据。
 
+## 设备岗位技能
+
+仓库带一份给设备岗位用的 Windows 自检技能：[`skills/windows-env-bootstrap`](skills/windows-env-bootstrap/)。
+拿到一台新的 Windows 机器时，一条命令判断它能不能干活：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Invoke-WindowsEnvAudit.ps1
+```
+
+脚本只读，输出「能用 / 坏了 / 需授权」能力矩阵，每项带原始错误证据，末尾给出
+READY / DEGRADED / BLOCKED 结论。修复配方在
+[`PLAYBOOK.md`](skills/windows-env-bootstrap/PLAYBOOK.md)，含每个坏点的最小修复命令、
+授权级别、副作用、回滚方式，以及把包投喂到装不上的 Windows 机器的决策树。
+技能只做检查与建议，不改机器。
+
 ## 按需接入
 
 | 用途 | 接口和边界 |

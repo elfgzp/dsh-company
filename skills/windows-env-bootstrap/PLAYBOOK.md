@@ -1,0 +1,247 @@
+# Windows 环境修复配方（PLAYBOOK）
+
+配套 `SKILL.md` 与 `scripts/Invoke-WindowsEnvAudit.ps1`。脚本只读，本文件给的是**建议命令**，
+每条都要人确认后手工执行。执行前先确认目标机器与当前任务匹配（同名工具在不同机器上位置不同）。
+
+**授权约定**
+
+| 标记 | 含义 |
+|---|---|
+| 免授权 | 只读操作，或只影响当前 shell 的临时环境变量 |
+| 需授权 | 会写机器状态（装软件、写 PATH、写 shim、改 git 配置、删文件） |
+| 需机主 | 涉及账号凭据、订阅额度、付费、内网权限、证书 |
+
+任何「需授权」「需机主」的动作都不要由 agent 自动执行。先把命令给机主，等明确同意。
+
+---
+
+## A 工具链
+
+### A-1 控制台不是 UTF-8（`console_out=GB2312` 之类）
+
+- 症状：PowerShell 5.1 跑 UTF-8 中文脚本报 `ParserError : Unexpected token '宸查儴缃?'`（按 GBK 解 UTF-8）。
+- 最小修复（免授权，改本次会话）：`chcp 65001` + `[Console]::OutputEncoding=[Text.Encoding]::UTF8`。
+- 最小修复（免授权，改文件）：把 `.ps1` 另存为 **UTF-8 with BOM**，5.1 会按 BOM 正确识别。
+- 根治（需授权）：装 PowerShell 7，用 `pwsh` 跑（见 A-2）。
+- 回滚：无副作用或删掉临时文件即可。
+
+### A-2 缺 PowerShell 7
+
+- 症状：`C:\Program Files\PowerShell\7\pwsh.exe` 不存在，PATH 里也没有 `pwsh`。
+- 最小修复（需授权）：`winget install --id Microsoft.PowerShell --source winget`
+- 内网替代（需授权）：从内网镜像取 `PowerShell-7.x.x-win-x64.msi`，静默安装
+  `msiexec /i PowerShell-7.4.6-win-x64.msi /qn`。
+- 副作用：新增 ~200MB 程序；不影响 5.1。
+- 回滚：`winget uninstall Microsoft.PowerShell` 或控制面板卸载。
+
+### A-3 缺 git
+
+- 症状：`git 不在 PATH`。
+- 最小修复（需授权）：装 Git for Windows（内网镜像的安装包优先），安装时勾选
+  `Add to PATH`；装完确认 `C:\Program Files\Git\cmd` 与 `C:\Program Files\Git\usr\bin` 都在 PATH。
+- 回滚：卸载 Git for Windows。
+
+### A-4 缺 Git 自带 ssh
+
+- 症状：`<gitdir>\usr\bin\ssh.exe` 不存在。
+- 影响：git 走 SSH 时会退回到 `sh.exe` 通道，在被沙箱限制的会话里必失败。
+- 最小修复（需授权）：重装 Git for Windows（默认带 `usr\bin\ssh.exe`）。
+- 替代（免授权）：改用 HTTPS + 凭据助手，或改用内网 git 镜像（见 B-4 / B-3）。
+
+### A-5 缺 node
+
+- 症状：`node 不在 PATH`。DSH 与所有插件都用 node，缺它整套跑不起来。
+- 最小修复（需授权）：装 Node 22.19+ 或 24+（内网镜像的 zip 版可免安装：解压后加进 PATH）。
+- 副作用：新增 PATH 项；如与旧 node 共存，先确认 `node --version` 命中的是新版本。
+- 回滚：移除 PATH 项并删解压目录。
+
+### A-6 缺 pnpm（但有 corepack）
+
+- 症状：`pnpm 不在 PATH`，`corepack --version` 正常。
+- 最小修复（需授权，会写 shim 并改 PATH）：`corepack enable`
+- 免改动的替代：直接用 `corepack pnpm <cmd>`（不写 shim）。
+- 注意：本 skill 的自检脚本**不会**执行 `corepack pnpm --version`，因为它可能触发下载并写 corepack 缓存。
+- 回滚：`corepack disable`。
+
+### A-7 python 是 WindowsApps 占位
+
+- 症状：`python --version` 退出码非 0，路径在 `C:\Users\<u>\AppData\Local\Microsoft\WindowsApps\`。
+- 说明：那是应用商店的**执行别名**，装了 Store 版也可能是占位，等于没有真 Python。
+- 最小修复（需授权）：装真 Python（内网镜像的 exe 优先），安装时勾选 `Add python.exe to PATH`；
+  装完删掉 WindowsApps 里残留的 `python.exe`/`python3.exe` 别名，否则 PATH 命中顺序仍是占位。
+- 回滚：卸载 Python，恢复别名。
+
+### A-8 bash 不可用
+
+- 症状 1：`C:\Program Files\Git\bin\bash.exe -s` → `fatal error - couldn't create signal pipe, Win32 error 5`。
+  这是**会话沙箱限制**，不是缺 bash。
+- 症状 2：`C:\WINDOWS\system32\bash.exe` 退出码 1 且无输出 —— 它是 WSL 启动器占位（没装发行版）。
+- 结论：**Windows 上默认用 PowerShell**。不要把 `bash -s` 当成投递脚本的通道。
+- 最小修复（需授权）：确实需要 bash 时，随 Git for Windows 安装，或 `wsl --install` 装发行版。
+
+---
+
+## B 网络与凭据
+
+### B-1 缺 GitHub CLI
+
+- 最小修复（需授权 + 需机主）：`winget install --id GitHub.cli`，然后 `gh auth login`（会在这台机器留凭据）。
+- 为什么优先：`gh` 走 Go 的 TLS 栈，**不受 schannel 切断影响**，是这台机器上最可靠的取包通道。
+
+### B-2 git SSH 报 `sh.exe: *** fatal error - couldn't create signal pipe, Win32 error 5`
+
+- 根因：git 通过 `sh.exe` 起 ssh，会话沙箱拦了信号管道。
+- 最小修复（免授权，只影响本次命令）：
+  ```
+  $env:GIT_SSH_COMMAND = '"C:\Program Files\Git\usr\bin\ssh.exe" -o StrictHostKeyChecking=accept-new'
+  git ls-remote --heads git@github.com:owner/repo.git
+  ```
+- 若仍然失败，看错误是 `port 22` 还是 `Permission denied`，转 B-3。
+
+### B-3 git SSH 报 `port 22` / `Connection closed` / `Connection refused`
+
+- 根因：22 端口出网被拒（内网环境常见）。
+- 最小修复（免授权）：改用 `git@git.woa.com:owner/repo.git` 内网镜像。
+- 替代（免授权）：改 HTTPS + 内网凭据助手。
+- 注意：`url.git@github.com:.insteadof https://github.com/` 这类全局重写会把 HTTPS 也变成 SSH，
+  在本机会被 22 端口拒掉；改用 `GIT_CONFIG_GLOBAL=/dev/null` + `-c credential.helper=...` 绕过。
+
+### B-4 HTTPS 被 schannel 切断
+
+- 症状：`git ls-remote https://github.com/...` → `schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS (0x8009030e)`；
+  `Invoke-WebRequest https://api.github.com` → 「基础连接已经关闭: 接收时发生错误」；
+  `curl.exe -k --ssl-no-revoke` → 同样 `SEC_E_NO_CREDENTIALS`。
+- 根因：Windows 证书存储（schannel）拿不到客户端证书，TLS 握手在凭据阶段就断了。
+- 最小修复（按优先级探测）：
+  1. `gh api <path>` —— Go TLS 栈，已验证可用。
+  2. `curl.exe -V` 看 SSL 后端：OpenSSL 版可直接用；schannel 版不可用。
+  3. 内网 git 镜像 `git.woa.com` / 内网 npm 镜像。
+  4. 兜底：把文件用 base64 内联投喂（见下方「投喂决策树」）。
+
+### B-5 curl 不可用或 SSL 后端是 schannel
+
+- 最小修复（需授权）：从内网镜像取带 OpenSSL 的 curl（x86_64 zip 版），
+  解压到 `%LOCALAPPDATA%\tools\curl` 并把该目录加进 PATH（免安装、不写注册表）。
+- 回滚：移除 PATH 项并删目录。
+
+### B-6 `gh api` 失败
+
+- 先 `gh auth status`：未登录 → `gh auth login`（需机主，机器上会留凭据）。
+- 已登录仍失败 → 网络侧被切断，走 B-4 的其它通道。
+
+### B-7 内网镜像不可达
+
+- 探测：`Test-NetConnection git.woa.com -Port 443`、`npm config get registry`。
+- 最小修复（需机主）：确认该机所在网段是否被允许访问内网镜像；必要时改用离线包（见投喂决策树）。
+
+---
+
+## C 权限与沙箱
+
+### C-1 进程信息受限
+
+- 症状：`Get-CimInstance Win32_Process` → 「拒绝访问」；`Get-Acl` 也可能失败。
+- 结论：会话沙箱/权限限制，不是机器坏了。
+- 替代：`Get-Process`（PID / StartTime / Path 可用）；
+  需要命令行时读 `NtQueryInformationProcess`（ProcessCommandLineInformation）；
+  需要目录 mtime 判断「哪个 profile 在跑」时用 `Get-ChildItem`。
+- 不要反复重试被拒的调用。
+
+### C-2 端口查询不可用
+
+- 退路顺序：`Get-NetTCPConnection` → `netstat -ano` → `Get-Process` 里比对 PID。
+- 都不可用时只能从「监听中的 DSH 进程 + 已知默认端口」推断，并如实标注是推断不是证据。
+
+---
+
+## D DSH 本体
+
+### D-1 找不到 DSH 安装
+
+- 探测顺序：`%LOCALAPPDATA%\Programs\DeepSeek Harness`、`%LOCALAPPDATA%\DSH-Hopper-*`、PATH 里的 `dsh`。
+- 最小修复（需授权）：装桌面端；装完立刻确认 profile 根目录（见 D-2）。
+
+### D-2 不知道哪个 profile 在跑
+
+- 关键事实：Windows 桌面端**不一定**用 `~/.dsh/profiles/desktop`。
+  现场实测有独立 DSH_HOME：`C:\Users\Administrator\AppData\Local\DSH-Hopper-W02\home\profiles\web`。
+- 定位顺序：
+  1. `$env:DSH_HOME`；
+  2. `%LOCALAPPDATA%\DSH-Hopper-*\home\profiles\*`；
+  3. `%USERPROFILE%\.dsh\profiles\*`；
+  4. 运行中 DSH 进程的 `Path`（`Get-Process | ? {$_.Path -match 'profiles\\'}`）。
+- 铁律：**先确认 live profile，再动手**。非活 profile 缺依赖文件属正常，不是故障。
+
+### D-3 依赖文件缺失
+
+- profile 的依赖三件套：`package.json`、`pnpm-lock.yaml`、`node_modules\.modules.yaml`。
+- 插件本体来源有两种：`github:owner/repo#commit`（走源码）或 `file:`（本地 tgz）。
+- 最小修复（需授权）：`corepack pnpm install --frozen-lockfile`（在 profile 目录内跑）。
+- 回滚：先备份 `pnpm-lock.yaml`，失败时 `git checkout pnpm-lock.yaml`。
+
+### D-4 退避 `routes` 为空或配置被丢弃
+
+- 症状：`routes: []` → 插件对每个请求直接放行，等于没装退避；重复 id 的覆盖行会被整条丢弃，
+  而 `--dump-config` 仍然 exit 0，看起来「配了」其实没生效。
+- 最小修复（需授权，改 `cordis.patch.yml` 的覆盖行）：写全四个字段
+  `enabled` / `routes` / `defaultCooldownMs` / `includeSubagents`，
+  且 `id` 必须正好是 `dsh-model-round-robin`、全文件内唯一。
+- 校验：改完回读 `dsh --profile <p> --dump-config`，确认 `routes` 非空且没有重复 id。
+
+---
+
+## 投喂决策树：把一个 GitHub 上的包弄到装不上的 Windows 机器
+
+按顺序试，成功即停：
+
+```
+1. gh api 能不能通？
+   ├─ 能 → 用 gh 下载（release 走 gh release download，仓库内容走 gh api repos/<o>/<r>/contents/...）
+   │        这是最省事的一条：Go TLS 栈，不受 schannel 影响。
+   └─ 不能 ↓
+2. curl 的 SSL 后端是 OpenSSL 吗？
+   ├─ 是 → curl -L -o <file> <https url>
+   └─ 否（schannel）↓
+3. 内网 git 镜像 / 内网 npm / 内网制品库可达吗？
+   ├─ 可达 → 从镜像取包（git clone / npm pack / artifactory）
+   └─ 不可达 ↓
+4. 内网 base64 通道：把文件内容 base64 内联到命令里，在目标机落地并校验
+   ├─ PowerShell:  [IO.File]::WriteAllBytes('<path>', [Convert]::FromBase64String('<b64>'))
+   ├─ 校验:        Get-FileHash '<path>' -Algorithm SHA256   （与源端 SHA-256 对比）
+   └─ 落盘位置选 %TEMP%，用完删
+```
+
+### 落地时的编码坑
+
+- **PowerShell 5.1 按 GBK 读 UTF-8**：脚本文件存成 **UTF-8 with BOM**，或用 pwsh 7。
+- **`-EncodedCommand` 的 payload 必须是 UTF-16LE base64**：
+  ```
+  [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+  ```
+  注意是 `Unicode`（UTF-16LE），不是 `UTF8`。
+- **命令行长度上限**：`cmd.exe` 8191 字符，`CreateProcess` 32767 字符。
+  脚本太长时用 gzip + base64 内联，再在目标机解压执行：
+  ```
+  # 源端
+  gzip -9 -c script.ps1 | base64 -w0 > payload.b64
+  # 目标端（PowerShell）
+  $b='<b64>'; $ms=New-Object IO.MemoryStream(,[Convert]::FromBase64String($b))
+  $gz=New-Object IO.Compression.GzipStream($ms,[IO.Compression.CompressionMode]::Decompress)
+  $sr=New-Object IO.StreamReader($gz,[Text.Encoding]::UTF8); $s=$sr.ReadToEnd()
+  & ([scriptblock]::Create($s))
+  ```
+- **`--file` 附件在远端拿不到**：文件必须走上面的内联通道。
+
+---
+
+## 跨机版本/插件清单比对
+
+每台机器跑一次本脚本，把这几行抽出来做横向比对：
+
+- `DSH 安装与版本` → `version=0.10.0-rc.3.intranet.N`（现场见过 `.2` 与 `.3` 不一致）
+- `dsh-model-round-robin 插件` → `version=` 与 `tz_fix=`（时区修复是否已进到该机）
+- `退避 routes 配置` → `routes=[...]` 是否非空
+- `cordis.patch.yml id 唯一` → 有没有重复 id
+- `插件依赖形态` → 依赖是 `github:owner/repo#commit` 还是 `file:` tgz
+
+比对结论要落到「哪些机还没拿到修复」，而不是笼统说「版本不一致」。
