@@ -26,6 +26,7 @@ allowed-tools: Read,Bash
 
 ## 快速开始
 
+脚本文件是 **UTF-8 with BOM**，Windows PowerShell 5.1 可以直接 `-File` 执行（不需要先转码）。
 一条命令跑完整检：
 
 ```powershell
@@ -84,6 +85,7 @@ DSH 安装目录与版本 / live profile 线索 / 每个 profile 的依赖三件
 | `schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS (0x8009030e)` | 证书存储拿不到凭据，HTTPS 被切断 | 走 `gh` / 内网镜像 / OpenSSL 版 curl |
 | `基础连接已经关闭: 接收时发生错误`（Invoke-WebRequest） | 5.1 的 .NET TLS 被切断 | 用 pwsh 7 或 curl/gh 通道 |
 | `Connection closed by ... port 22` | 22 端口出网被拒 | 换内网 git 镜像或 HTTPS |
+| `Permission denied (publickey)` | 这台机器没有可用 SSH key | 换 HTTPS + 凭据助手或内网镜像 |
 | `ParserError : Unexpected token '宸查儴缃?'` | 5.1 按 GBK 读 UTF-8 脚本 | pwsh 7，或存成 UTF-8 with BOM |
 | `python --version` 退出码 9009 / 路径在 `WindowsApps` | 应用商店占位执行别名 | 装真 Python 并清掉别名 |
 | `pnpm 不在 PATH` 但 `corepack` 可用 | 依赖装在 corepack 里 | `corepack enable`（需授权）或直接 `corepack pnpm` |
@@ -92,6 +94,7 @@ DSH 安装目录与版本 / live profile 线索 / 每个 profile 的依赖三件
 | `routes: []`（退避覆盖行） | 退避等于没装 | 写两条互为退避的模型，字段写全 |
 | `cordis.patch.yml` 重复 id | 整条覆盖记录被丢弃，且 `--dump-config` 仍 exit 0 | 去重，回读 `--dump-config` 校验 |
 | `找不到 live profile` | 独立 DSH_HOME 没被扫到 | 按 D-2 顺序定位 |
+| 5.1 直接 `-File` 跑 UTF-8 无 BOM 脚本报 `ParserError` 且中文乱码 | 5.1 按 GBK 解码 | 本 skill 的脚本已带 UTF-8 BOM；自带脚本请存成 UTF-8 with BOM，或用 pwsh 7 |
 
 ## 产出报告
 

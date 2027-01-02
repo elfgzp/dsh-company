@@ -118,6 +118,16 @@
   3. 内网 git 镜像 `git.woa.com` / 内网 npm 镜像。
   4. 兜底：把文件用 base64 内联投喂（见下方「投喂决策树」）。
 
+### B-8 git SSH 报 `Permission denied (publickey)` / `Host key verification failed`
+
+- 根因：这台机器没配 SSH key，或 github 的 host key 不在 `known_hosts`。
+- 最小修复（免授权，只影响本次命令）：
+  ```
+  $env:GIT_SSH_COMMAND = '"C:\Program Files\Git\usr\bin\ssh.exe" -o StrictHostKeyChecking=accept-new'
+  ```
+  仍 publickey → 说明这台机器根本没有可用私钥，走 HTTPS + 凭据助手或内网 git 镜像。
+- 不要在这台机器上生成密钥或改 `known_hosts`（那是写操作，需授权）。
+
 ### B-5 curl 不可用或 SSL 后端是 schannel
 
 - 最小修复（需授权）：从内网镜像取带 OpenSSL 的 curl（x86_64 zip 版），
@@ -151,6 +161,16 @@
 
 - 退路顺序：`Get-NetTCPConnection` → `netstat -ano` → `Get-Process` 里比对 PID。
 - 都不可用时只能从「监听中的 DSH 进程 + 已知默认端口」推断，并如实标注是推断不是证据。
+
+### 自己写 PowerShell 探针时的两个硬坑（实测踩过）
+
+1. **只读自动变量不能赋值**：`$Host`、`$PSEdition`、`$PID`、`$Matches` 这类是只读自动变量，
+   拿来当循环变量会直接报 `Cannot overwrite variable Host because it is read-only or constant`。
+   实测：用 `foreach ($host in @('a','b'))` 做 TCP 探测就炸了；改名成 `$hostName` 才通。
+   同理 `$psEdition` 要改名成 `$psEditionName`。
+2. **版本号不要用 `[double]` 转换**：`$PSVersionTable.PSVersion.ToString()` 在 7.x 上是 `"7.5.4"`，
+   `[double]"7.5.4"` 会抛 `Cannot convert value "7.5.4" to type "System.Double"`。
+   用 `[version]` 解析再比 Major/Minor。
 
 ---
 
@@ -214,6 +234,9 @@
 ### 落地时的编码坑
 
 - **PowerShell 5.1 按 GBK 读 UTF-8**：脚本文件存成 **UTF-8 with BOM**，或用 pwsh 7。
+  实测：一份 34KB 的 UTF-8 无 BOM 脚本在 5.1 上直接 `-File` 报
+  `ParserError: Unexpected token 'OK'      { 'OK      鍙敤' }`（中文全变乱码），
+  换 pwsh 7 执行同一个文件立刻正常。本 skill 的脚本已带 BOM，可直接 `powershell.exe -File` 跑。
 - **`-EncodedCommand` 的 payload 必须是 UTF-16LE base64**：
   ```
   [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
@@ -224,13 +247,22 @@
   ```
   # 源端
   gzip -9 -c script.ps1 | base64 -w0 > payload.b64
-  # 目标端（PowerShell）
-  $b='<b64>'; $ms=New-Object IO.MemoryStream(,[Convert]::FromBase64String($b))
-  $gz=New-Object IO.Compression.GzipStream($ms,[IO.Compression.CompressionMode]::Decompress)
-  $sr=New-Object IO.StreamReader($gz,[Text.Encoding]::UTF8); $s=$sr.ReadToEnd()
+  # 目标端（PowerShell）——注意别把类型名和括号写在一起：
+  # “New-Object <类型名>(,<表达式>)” 这种写法会被解析成“命令 <类型名> + 参数 (,...)”，
+  # 多出一个右括号，5.1 直接报 ParserError: Unexpected token ')'。
+  # 先把字节取出来，再构造流。
+  $bytes=[Convert]::FromBase64String($b)
+  $ms=New-Object System.IO.MemoryStream(,$bytes)
+  $gz=New-Object System.IO.Compression.GzipStream -ArgumentList @($ms,[System.IO.Compression.CompressionMode]::Decompress)
+  $sr=New-Object System.IO.StreamReader($gz,[Text.Encoding]::UTF8); $s=$sr.ReadToEnd()
   & ([scriptblock]::Create($s))
   ```
 - **`--file` 附件在远端拿不到**：文件必须走上面的内联通道。
+  （实测：Mac2 的 agent 能读到附件内容并原样交给 `bash -s`；W02 的 agent 也读到了附件并落盘执行，
+  但 PC1 的 agent 通道拿不到附件。跨机器投递前先确认目标 agent 能不能读附件。）
+- **`pnpm.ps1` / `npm.ps1` / `dsh.ps1` 这类包装脚本不能被 `Process` 直接 exec**：
+  pwsh 7 会把它们解析成 `.ps1` 当命令候选。探针里要把路径换成同目录的 `.cmd`/`.exe`，
+  否则版本号取回来是空的。
 
 ---
 

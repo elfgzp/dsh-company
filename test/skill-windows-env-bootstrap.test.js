@@ -67,6 +67,31 @@ test('the audit script exposes the switches the device role needs', () => {
   assert.match(script, /DSH-Hopper/, 'must discover the independent Windows DSH_HOME layout')
 })
 
+test('the audit script stays clear of read-only automatic variables', () => {
+  const code = script
+    .replace(/<#[\s\S]*?#>/g, '')
+    .replace(/#[^\n]*/g, '')
+    .replace(/'[^']*'/g, "''")
+    .replace(/"[^"]*"/g, '""')
+  // $Host / $PSEdition / $PID / $Matches 在 PowerShell 里是只读自动变量，赋值直接报错。
+  for (const name of ['host', 'psEdition', 'pid', 'matches', 'error', 'args', 'input']) {
+    assert.doesNotMatch(code, new RegExp(`\\$${name}\\s*=`), `must not assign to read-only $${name}`)
+  }
+  assert.doesNotMatch(script, /\[double\]\$psVersion/, 'version compare must survive a 7.5.4 style string')
+})
+
+test('the audit script ships as UTF-8 with BOM so PowerShell 5.1 can run it directly', () => {
+  const bytes = readFileSync(join(dir, 'scripts/Invoke-WindowsEnvAudit.ps1'))
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'missing UTF-8 BOM')
+})
+
+test('the playbook recipe for inline payload delivery actually parses', () => {
+  // 实测踩过：New-Object IO.MemoryStream(,[Convert]::FromBase64String($b)) 会多一个 ')'，5.1 报 ParserError。
+  assert.doesNotMatch(playbook, /MemoryStream\(\,\[Convert\]/, 'the known broken one-liner must not be documented as-is')
+  assert.match(playbook, /MemoryStream\(,\$bytes\)/, 'use the two-step form that parses')
+  assert.match(playbook, /UTF-8 with BOM/, 'must document the BOM requirement')
+})
+
 test('skill files are complete and self-contained', () => {
   assert.deepEqual(readdirSync(dir).sort(), ['PLAYBOOK.md', 'SKILL.md', 'scripts'])
   assert.deepEqual(readdirSync(join(dir, 'scripts')), ['Invoke-WindowsEnvAudit.ps1'])

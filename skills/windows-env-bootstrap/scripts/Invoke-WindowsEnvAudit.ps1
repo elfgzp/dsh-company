@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Windows 环境初始化自检（只读）。输出能力矩阵：可用 / 坏了 / 需授权 / 有风险 / 未知。
 
@@ -116,6 +116,13 @@ function Invoke-Probe {
         $out.Error = "$File 不在 PATH"
         return $out
     }
+    # pwsh 7 会把 pnpm/npm/dsh 解析成 .ps1 包装脚本，Process 不能直接执行它，改用同目录的 .cmd/.exe/.bat
+    if ($path -match '\.ps1$') {
+        foreach ($ext in @('.cmd', '.exe', '.bat')) {
+            $alt = [System.IO.Path]::ChangeExtension($path, $ext)
+            if (Test-Path -LiteralPath $alt) { $path = $alt; break }
+        }
+    }
     $out.Path = $path
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $path
@@ -200,15 +207,15 @@ function Get-Truncated {
 Add-Section '机器身份'
 $psVersion = ''
 try { $psVersion = $PSVersionTable.PSVersion.ToString() } catch { }
-$psEdition = ''
-try { $psEdition = $PSVersionTable.PSEdition } catch { }
+$psEditionName = ''   # 不要用 $psEdition：$PSEdition 是只读自动变量，赋值会直接报错
+try { $psEditionName = [string]$PSVersionTable.PSEdition } catch { }
 Write-Output ("计算机: " + $env:COMPUTERNAME)
 Write-Output ("用户: " + $env:USERNAME + "  域: " + $env:USERDOMAIN)
 Write-Output ("系统: " + [System.Environment]::OSVersion.VersionString + "  架构: " + $env:PROCESSOR_ARCHITECTURE)
 $tzId = ''
 try { $tzId = [System.TimeZoneInfo]::Local.Id } catch { }
 Write-Output ("时区: " + $tzId + "  当前时间: " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
-Write-Output ("PowerShell: " + $psVersion + "  版次: " + $psEdition)
+Write-Output ("PowerShell: " + $psVersion + "  版次: " + $psEditionName)
 
 $isAdmin = $false
 try {
@@ -234,10 +241,15 @@ if ($consoleEnc -and $consoleEnc -notmatch 'utf-?8') {
 
 Add-Section 'A 工具链'
 
-if ($psVersion -and [double]$psVersion -ge 5.1) {
-    Add-Result 'OK' '工具链' 'Windows PowerShell' ("version=" + $psVersion + " edition=" + $psEdition) ''
+$psOk = $false
+try {
+    $psVerObj = [version]$psVersion
+    $psOk = ($psVerObj.Major -gt 5) -or ($psVerObj.Major -eq 5 -and $psVerObj.Minor -ge 1)
+} catch { }
+if ($psOk) {
+    Add-Result 'OK' '工具链' 'Windows PowerShell' ("version=" + $psVersion + " edition=" + $psEditionName) ''
 } else {
-    Add-Result 'UNKNOWN' '工具链' 'Windows PowerShell' ("version=" + $psVersion) '确认 powershell.exe 可用'
+    Add-Result 'UNKNOWN' '工具链' 'Windows PowerShell' ("version=" + $psVersion + " edition=" + $psEditionName) '确认 powershell.exe 可用'
 }
 
 $pwshCandidates = @(
@@ -261,8 +273,10 @@ $gitPath = Get-CommandPath 'git'
 $gitDir = $null
 if ($gitPath) { $gitDir = Split-Path -Parent (Split-Path -Parent $gitPath) }
 $r = Invoke-Probe -File 'git' -Arguments @('--version') -TimeoutSec 8
-if ($r.Exit -ne 'NOTFOUND' -and $r.Exit -eq '0') {
+if ($r.Exit -ne 'NOTFOUND' -and $r.Exit -eq '0' -and $r.Output) {
     Add-Result 'OK' '工具链' 'git' ("path=" + $gitPath + " version=" + $r.Output) ''
+} elseif ($r.Exit -eq '0') {
+    Add-Result 'WARN' '工具链' 'git' ("path=" + $gitPath + " 退出码 0 但版本号取不到：" + (Get-Truncated $r.Output 80)) 'PLAYBOOK A-3：用 git.exe 而不是包装脚本再试'
 } elseif ($r.Exit -eq 'NOTFOUND') {
     Add-Result 'BROKEN' '工具链' 'git' 'git 不在 PATH' 'PLAYBOOK A-3：装 Git for Windows，并把 cmd 与 usr\bin 都加进 PATH'
 } else {
@@ -294,7 +308,11 @@ $corepackPath = Get-CommandPath 'corepack'
 $pnpmPath = Get-CommandPath 'pnpm'
 if ($pnpmPath) {
     $r = Invoke-Probe -File 'pnpm' -Arguments @('--version') -TimeoutSec 10
-    Add-Result 'OK' '工具链' 'pnpm' ("path=" + $pnpmPath + " version=" + $r.Output) ''
+    if ($r.Exit -eq '0' -and $r.Output) {
+        Add-Result 'OK' '工具链' 'pnpm' ("path=" + $pnpmPath + " version=" + $r.Output) ''
+    } else {
+        Add-Result 'WARN' '工具链' 'pnpm' ("path=" + $pnpmPath + " exit=" + $r.Exit + " out=" + (Get-Truncated $r.Output 80)) 'PLAYBOOK A-6：改用 corepack pnpm <cmd>，或直接用同目录 pnpm.cmd'
+    }
 } elseif ($corepackPath) {
     $r = Invoke-Probe -File 'corepack' -Arguments @('--version') -TimeoutSec 8
     Add-Result 'WARN' '工具链' 'pnpm' ("pnpm 不在 PATH，但 corepack 可用（" + $r.Output + "）") `
@@ -381,6 +399,9 @@ if ($Fast) {
     } elseif ($out -match 'couldn''t create signal pipe' -or $out -match 'sh\.exe') {
         Add-Result 'BROKEN' '网络' 'git SSH 拉取 (github)' ("原始错误: " + $out) `
             'PLAYBOOK B-2：GIT_SSH_COMMAND 指向 Git 自带 ssh（' + $gitSsh + '）绕开 sh.exe'
+    } elseif ($out -match 'Permission denied \(publickey\)' -or $out -match 'Host key verification failed') {
+        Add-Result 'BROKEN' '网络' 'git SSH 拉取 (github)' ("原始错误: " + $out) `
+            'PLAYBOOK B-8：这台机器没配 SSH key 或 host key 不在 known_hosts；改用 HTTPS + 凭据助手，或内网 git 镜像'
     } elseif ($out -match 'port 22' -or $out -match 'Connection closed' -or $out -match 'Connection refused') {
         Add-Result 'BROKEN' '网络' 'git SSH 拉取 (github)' ("原始错误: " + $out) `
             'PLAYBOOK B-3：22 端口不可达，改用内网 git 镜像 git.woa.com，或改 HTTPS + 凭据助手'
@@ -422,7 +443,7 @@ if ($Fast) {
         Add-Result 'BROKEN' '网络' 'curl HTTPS 到 api.github.com' ("exit=" + $r.Exit + " 原始错误: " + $out) 'PLAYBOOK B-4 / B-5'
     }
 
-    $iwr = Invoke-PowerShellProbe -Snippet "try { `$r = Invoke-WebRequest -Uri 'https://api.github.com' -UseBasicParsing -TimeoutSec 10; 'HTTP ' + `$r.StatusCode } catch { 'ERR ' + `$_.Exception.Message }" -TimeoutSec 20
+    $iwr = Invoke-PowerShellProbe -Snippet "`$ProgressPreference='SilentlyContinue'; try { `$r = Invoke-WebRequest -Uri 'https://api.github.com' -UseBasicParsing -TimeoutSec 10; 'HTTP ' + `$r.StatusCode } catch { 'ERR ' + `$_.Exception.Message }" -TimeoutSec 20
     $iwrOut = Get-Truncated $iwr.Output 200
     if ($iwr.Exit -eq '0' -and $iwrOut -match '^HTTP 2') {
         Add-Result 'OK' '网络' 'Invoke-WebRequest 到 api.github.com' $iwrOut ''
@@ -441,12 +462,13 @@ if ($Fast) {
         }
     }
 
-    foreach ($host in @('git.woa.com','registry.npmjs.org','api.github.com')) {
-        $ok = Test-TcpPort -HostName $host -Port 443 -TimeoutMs 3000
-        if ($ok) {
-            Add-Result 'OK' '网络' ("TCP 443 " + $host) '443 可连接' ''
+    # 注意：不要用 $host 作循环变量——$Host 是 PowerShell 只读自动变量，赋值会直接报错。
+    foreach ($hostName in @('git.woa.com','registry.npmjs.org','api.github.com')) {
+        $tcpOk = Test-TcpPort -HostName $hostName -Port 443 -TimeoutMs 3000
+        if ($tcpOk) {
+            Add-Result 'OK' '网络' ("TCP 443 " + $hostName) '443 可连接' ''
         } else {
-            Add-Result 'BROKEN' '网络' ("TCP 443 " + $host) '443 连接失败/超时' 'PLAYBOOK B-7：确认出网策略与内网镜像可达性'
+            Add-Result 'BROKEN' '网络' ("TCP 443 " + $hostName) '443 连接失败/超时' 'PLAYBOOK B-7：确认出网策略与内网镜像可达性'
         }
     }
 
@@ -482,6 +504,8 @@ if ($r.Exit -eq '0' -and $out) {
     Add-Result 'OK' '权限' 'wmic process' (Get-Truncated $out 120) ''
 } elseif ($out -match 'Alias not found|不是内部或外部命令|not recognized') {
     Add-Result 'BROKEN' '权限' 'wmic process' ("原始错误: " + $out) 'wmic 已废弃：改用 Get-Process'
+} elseif ($r.Exit -eq 'NOTFOUND') {
+    Add-Result 'BROKEN' '权限' 'wmic process' 'wmic.exe 不在 PATH（Win11 起已随 WMI 一并移除/禁用）' 'wmic 已废弃：改用 Get-Process'
 } else {
     Add-Result 'BROKEN' '权限' 'wmic process' ("exit=" + $r.Exit + " " + $out) 'wmic 已废弃：改用 Get-Process'
 }
@@ -558,7 +582,11 @@ if ($dshVersion) {
     Add-Result 'OK' 'DSH' 'DSH 安装与版本' ("version=" + $dshVersion + " root=" + ($dshRoots -join '; ')) '与其它机器比对版本号（0.10.0-rc.3.intranet.N）'
 } elseif ($dshExe) {
     $r = Invoke-Probe -File $dshExe -Arguments @('--version') -TimeoutSec 10
-    Add-Result 'OK' 'DSH' 'DSH 安装与版本' ("exe=" + $dshExe + " version=" + (Get-Truncated $r.Output 80)) ''
+    if ($r.Exit -eq '0' -and $r.Output) {
+        Add-Result 'OK' 'DSH' 'DSH 安装与版本' ("exe=" + $dshExe + " version=" + (Get-Truncated $r.Output 80)) ''
+    } else {
+        Add-Result 'WARN' 'DSH' 'DSH 安装与版本' ("exe=" + $dshExe + " exit=" + $r.Exit + " out=" + (Get-Truncated $r.Output 80)) '版本号取不到：用同目录的 dsh.cmd / package.json 核对'
+    }
 } else {
     Add-Result 'BROKEN' 'DSH' 'DSH 安装与版本' ('未找到 DSH 安装目录（试过 ' + ($dshInstallCandidates -join '; ') + '），PATH 里也没有 dsh') `
         'PLAYBOOK D-1：装 DSH 桌面端；装完记下 profile 根目录位置'
@@ -609,7 +637,7 @@ if ($Profile) {
     foreach ($root in $profileRoots) {
         try {
             foreach ($d in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
-                $null = $profileList.Add($d.FullName)
+                if (-not $profileList.Contains($d.FullName)) { $null = $profileList.Add($d.FullName) }
             }
         } catch { }
     }
@@ -643,7 +671,8 @@ foreach ($prof in $profileList) {
     }
 
     $rr = Join-Path $prof 'node_modules\dsh-model-round-robin'
-    if (Test-Path $rr) {
+    $rrInstalled = Test-Path $rr
+    if ($rrInstalled) {
         $ver = ''
         try {
             $p = Get-Content -LiteralPath (Join-Path $rr 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -685,7 +714,13 @@ foreach ($prof in $profileList) {
             Add-Result 'UNKNOWN' 'DSH' 'cordis.patch.yml 解析' (Get-Truncated $_.Exception.Message 160) ''
         }
         if ($routes -eq '[]' -or $routes -eq '') {
-            Add-Result 'BROKEN' 'DSH' '退避 routes 配置' ("routes=" + $routes) 'PLAYBOOK D-4：routes 为空等于没装退避；写两条互为退避的模型'
+            if ($rrInstalled) {
+                Add-Result 'BROKEN' 'DSH' '退避 routes 配置' ("routes=" + $routes + "（插件已装但没配路由）") `
+                    'PLAYBOOK D-4：routes 为空等于没装退避；写两条互为退避的模型'
+            } else {
+                Add-Result 'SKIP' 'DSH' '退避 routes 配置' ("插件未安装于本 profile，routes 检查跳过；当前 routes=" + $routes) `
+                    'PLAYBOOK D-4：先装 dsh-model-round-robin，再写两条互为退避的模型'
+            }
         } else {
             Add-Result 'OK' 'DSH' '退避 routes 配置' ("routes=" + $routes) ''
         }
