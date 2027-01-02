@@ -348,6 +348,7 @@ test('§6 自愈：route order unchanged but fresh runway factor changed trigger
   const first = await healTick(base)
   const beforeWrites = service.state.runtime.length
   const beforeFactors = service.state.runtime.map(row => row.sustainabilityFactor ?? null)
+  const beforeRouteKey = chainKey(service.state.runtime.map(row => ({ provider: row.provider, id: row.model })), 1)
   const now = base.now
   const resetAt = now + 1_000
   const window = { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', remaining: 100,
@@ -364,7 +365,7 @@ test('§6 自愈：route order unchanged but fresh runway factor changed trigger
   assert.equal(refreshed.result, 'applied')
   assert.equal(refreshed.changed, true)
   assert.equal(service.state.runtime.length, 8)
-  assert.equal(refreshed.routeKey, first.routeKey, 'the model order stays the same while the metadata changes')
+  assert.equal(refreshed.routeKey, beforeRouteKey, 'the deployed model order remains the same')
   assert.notDeepEqual(service.state.runtime.map(row => row.sustainabilityFactor ?? null), beforeFactors)
   assert.equal(service.state.audit.length, 2)
   assert.ok(beforeWrites > 0)
