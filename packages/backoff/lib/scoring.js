@@ -156,6 +156,23 @@ export function scoreEntry(entry) {
   return { S, s, C, V, R, K: V * R }
 }
 
+/** Apply an optional strategy-layer sustainability factor. Unknown data is neutral. */
+export function applySustainability(entry, assessment) {
+  if (assessment?.status === 'unknown' || assessment == null) return { ...entry, sustainabilityStatus: 'unknown' }
+  if (!['sustainable', 'at-risk'].includes(assessment.status) || !Number.isFinite(assessment.factor) ||
+      assessment.factor < 0 || assessment.factor > 1) return { ...entry, sustainabilityStatus: 'unknown' }
+  const factor = assessment.status === 'sustainable' ? 1 : assessment.factor
+  return {
+    ...entry,
+    sustainabilityStatus: assessment.status,
+    sustainabilityFactor: factor,
+    ...(Number.isSafeInteger(assessment.runwayMs) ? { runwayMs: assessment.runwayMs } : {}),
+    ...(Number.isSafeInteger(assessment.resetAt) ? { quotaResetAt: assessment.resetAt } : {}),
+    ...(typeof assessment.windowId === 'string' ? { quotaWindow: assessment.windowId } : {}),
+    K: (Number.isFinite(entry?.K) ? entry.K : 0) * factor,
+  }
+}
+
 /**
  * 给候选池排序。
  *

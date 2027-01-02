@@ -14,6 +14,7 @@ import {
   SCORE_ESTIMATES, aliasOf, estimateOf, exclusionOf, isAdvisorOnly,
 } from './model-alias.js'
 import { multiplierOf, catalogModels, ratingFacts, readRatings } from './catalog-source.js'
+import { assessModelQuotaRunway, DEFAULT_RUNWAY_POLICY } from './quota-runway.js'
 
 /** 默认 provider：腾讯内网（倍率用积分口径，可直接横比）。 */
 export const DEFAULT_PROVIDER = 'tencent-intranet'
@@ -127,6 +128,28 @@ export function buildPool(source, options = {}) {
   }
 
   let pool = rankPool(scored)
+  const runway = []
+  const runwayPolicy = { ...DEFAULT_RUNWAY_POLICY, ...(options.runwayPolicy ?? {}) }
+  if (runwayPolicy.enabled === true) {
+    const factsByModel = options.runwayByModel ?? {}
+    pool = rankPool(pool.map(row => {
+      const assessment = assessModelQuotaRunway(factsByModel[row.id], Number.isSafeInteger(options.now) ? options.now : Date.now(),
+        { ...DEFAULT_RUNWAY_POLICY, ...runwayPolicy })
+      const adjusted = { ...row, sustainabilityStatus: assessment.status }
+      if (assessment.status === 'at-risk' && Number.isFinite(assessment.factor)) {
+        adjusted.sustainabilityFactor = assessment.factor
+        adjusted.K = row.K * assessment.factor
+      }
+      if (Number.isSafeInteger(assessment.runwayMs)) adjusted.runwayMs = assessment.runwayMs
+      if (Number.isSafeInteger(assessment.resetAt)) adjusted.quotaResetAt = assessment.resetAt
+      if (typeof assessment.windowId === 'string') adjusted.quotaWindow = assessment.windowId
+      runway.push({ id: row.id, status: adjusted.sustainabilityStatus,
+        ...(adjusted.runwayMs == null ? {} : { runwayMs: adjusted.runwayMs }),
+        ...(adjusted.quotaResetAt == null ? {} : { resetAt: adjusted.quotaResetAt }),
+        ...(adjusted.quotaWindow == null ? {} : { windowId: adjusted.quotaWindow }) })
+      return adjusted
+    }))
+  }
   const advice = []
   if (degraded) {
     // 降级：只用 x0.00 内部模型；其它候选退到「只读建议」清单，不下发。
@@ -143,7 +166,7 @@ export function buildPool(source, options = {}) {
     declaration: degraded ? '额度不可算已降级' : null,
     reason: degraded ? 'quota-unavailable' : 'quota-available',
     provider, task, alpha, ratingsStale,
-    pool, advisors, excluded, advice,
+    pool, advisors, excluded, advice, runway,
     crossCheck: { comparable: check.comparable, suspect: check.flagged.map(row => row.id), tolerance: check.tolerance },
     formula: 'K = (S/100)/max(M,0.05)^α × R',
     signature: signatureOf(pool, options.policyVersion),
@@ -168,6 +191,11 @@ export function routesOf(pool, limit = 8) {
     ...(row.estimated ? { estimated: true } : {}),
     ...(row.internal ? { internal: true } : {}),
     ...(row.unscoreable ? { unrated: true } : {}),
+    ...(Number.isFinite(row.sustainabilityFactor) ? { sustainabilityFactor: row.sustainabilityFactor } : {}),
+    ...(typeof row.sustainabilityStatus === 'string' ? { sustainabilityStatus: row.sustainabilityStatus } : {}),
+    ...(Number.isSafeInteger(row.runwayMs) ? { runwayMs: row.runwayMs } : {}),
+    ...(Number.isSafeInteger(row.quotaResetAt) ? { quotaResetAt: row.quotaResetAt } : {}),
+    ...(typeof row.quotaWindow === 'string' ? { quotaWindow: row.quotaWindow } : {}),
   })).map(row => Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined)))
 }
 

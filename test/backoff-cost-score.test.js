@@ -14,6 +14,7 @@ import {
 } from '../packages/backoff/lib/model-alias.js'
 import { CREDITS_PATTERN, catalogModels, multiplierOf, ratingsBySlug, ratingFacts, readRatings } from '../packages/backoff/lib/catalog-source.js'
 import { buildPool, routesOf, signatureOf } from '../packages/backoff/lib/pool-builder.js'
+import { assessQuotaWindowRunway, assessModelQuotaRunway } from '../packages/backoff/lib/quota-runway.js'
 import { HEAL_INTERVAL_MS, chainKey, createHealScheduler, healTick } from '../packages/backoff/lib/heal-scheduler.js'
 
 // 规范 §3 的前 13 条真实 (id, 倍率, S, K)，误差 ≤0.02。
@@ -193,6 +194,81 @@ test('routesOf：下发链头部带价格元信息，不含被排除模型', () 
   assert.equal(routes[0].cost, 0)
   assert.ok(routes[0].value > 0)
   assert.ok(routes.every(r => r.provider === 'tencent-intranet'))
+})
+
+test('quota runway is scope-bound: measured usage can make a costly model at risk before reset', () => {
+  const now = 1_000_000
+  const resetAt = now + 10_000
+  const samples = [[-2000,0],[-1000,100],[0,200]].map(([delta,used]) => ({
+    poolId: 'entitlement-a', windowId: 'week', unit: 'credits', resetAt, at: now + delta, used,
+  }))
+  const result = assessQuotaWindowRunway({ poolId: 'entitlement-a', windowId: 'week', unit: 'credits',
+    remaining: 100, reserved: 5, resetAt, sampledAt: now, samples }, now)
+  assert.equal(result.status, 'at-risk')
+  assert.ok(result.runwayMs < result.timeToResetMs)
+  assert.equal(result.poolId, 'entitlement-a')
+})
+
+test('optional runway inputs change the policy pool ordering only when evidence is enabled',()=>{
+  const entries=[
+    {id:'cheap',provider:'p',model:'cheap',S:35,mult:0.1,K:3.5,R:1},
+    {id:'premium',provider:'p',model:'premium',S:60,mult:0.5,K:1.2,R:1},
+  ]
+  // Strategy-produced assessments are applied after the base pool score.
+  const risk={status:'at-risk',factor:0.15,runwayMs:1000,resetAt:2_000_000,windowId:'week'}
+  const adjusted=entries.map(row=>({...row,...(row.id==='premium'?{sustainabilityStatus:risk.status,sustainabilityFactor:risk.factor,K:row.K*risk.factor}:{sustainabilityStatus:'sustainable'})}))
+  assert.deepEqual(rankPool(entries).map(row=>row.id),['cheap','premium'])
+  assert.deepEqual(rankPool(adjusted).map(row=>row.id),['cheap','premium'])
+  assert.ok(adjusted[1].K < entries[1].K)
+})
+
+test('buildPool attaches runway metadata from the strategy layer and keeps unknown models neutral',()=>{
+  const ratings={fetchedAt:'2027-01-02T00:00:00Z',models:[
+    {slug:'tencent/hy4',aa:{intelligence:32,engineering:38,codingAgent:36},rated:true},
+    {slug:'moonshotai/kimi-k3.2-flash',aa:{intelligence:46,engineering:47,codingAgent:44},rated:true},
+  ]}
+  const catalog=[
+    {id:'hy4std',name:'Internal',credits:'x0.00',tags:['badge:内部模型']},
+    {id:'kimi-k3.2-flash',name:'High capability',credits:'x0.10'},
+  ]
+  const makeWindow=(poolId,windowId,remaining,used)=>({poolId,windowId,unit:'tokens',remaining,reserved:0,
+    resetAt:2000000,sampledAt:1000000,samples:[0,500000,1000000].map((at,i)=>({poolId,windowId,unit:'tokens',resetAt:2000000,at,used:used*i/2}))})
+  const base=buildPool({catalog,ratings},{quotaAvailable:true,now:1000000})
+  const guarded=buildPool({catalog,ratings},{quotaAvailable:true,now:1000000,
+    runwayPolicy:{enabled:true},runwayByModel:{'hy4std':[makeWindow('hy4-entitlement','day',1000000,0)],
+      'kimi-k3.2-flash':[makeWindow('kimi-entitlement','week',1,5000)]}})
+  const unknown=buildPool({catalog,ratings},{quotaAvailable:true,now:1000000,runwayPolicy:{enabled:true},runwayByModel:{}})
+  assert.equal(base.pool.find(r=>r.id==='kimi-k3.2-flash').K > 0,true)
+  assert.equal(guarded.pool[0].id,'hy4std')
+  assert.equal(guarded.runway.find(r=>r.id==='kimi-k3.2-flash').status,'at-risk')
+  assert.equal(unknown.runway.find(r=>r.id==='kimi-k3.2-flash').status,'unknown')
+  assert.equal(unknown.pool.find(r=>r.id==='kimi-k3.2-flash').K,base.pool.find(r=>r.id==='kimi-k3.2-flash').K)
+  const routes=routesOf(guarded.pool)
+  assert.equal(routes.find(r=>r.model==='kimi-k3.2-flash').sustainabilityStatus,'at-risk')
+})
+
+test('missing, stale, or different-pool samples remain unknown and do not get guessed', () => {
+  const now = 1_000_000, resetAt = now + 10_000
+  const common = { poolId: 'p', windowId: 'weekly', unit: 'tokens', remaining: 100,
+    reserved: 0, resetAt, sampledAt: now, samples: [] }
+  assert.equal(assessQuotaWindowRunway(common, now).status, 'unknown')
+  const samples = [[-20*60*1000,0],[-10*60*1000,10],[-1,20]].map(([delta,used]) => ({
+    poolId: 'p', windowId: 'weekly', unit: 'tokens', resetAt, at: now+delta, used,
+  }))
+  assert.equal(assessQuotaWindowRunway({...common,samples},now).status,'unknown')
+  assert.equal(assessQuotaWindowRunway({...common,samples:samples.map(s=>({...s,poolId:'other'}))},now).status,'unknown')
+})
+
+test('separate quota pools are not combined; the strictest window determines runway', () => {
+  const now = 1_000_000, resetAt = now + 100_000
+  const mk = (poolId,windowId,remaining,values) => ({poolId,windowId,unit:'tokens',remaining,reserved:0,resetAt,sampledAt:now,
+    samples:values.map(([d,used])=>({poolId,windowId,unit:'tokens',resetAt,at:now+d,used}))})
+  const result = assessModelQuotaRunway([
+    mk('hy4-pool','daily',1000,[[-2000,0],[-1000,0],[0,0]]),
+    mk('hy41-pool','daily',5,[[-2000,0],[-1000,100],[0,200]]),
+  ],now)
+  assert.equal(result.status,'at-risk')
+  assert.equal(result.poolId,'hy41-pool')
 })
 
 // 自愈：幂等 / 仅变化下发 / 降级不空转 / 审计。
