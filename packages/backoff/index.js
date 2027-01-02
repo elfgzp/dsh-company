@@ -35,6 +35,30 @@ const providerId = /^[a-z0-9][a-z0-9-]{0,63}$/
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 200
 
+function routeView(entry) {
+  const route = { provider: entry.provider, model: entry.model }
+  for (const key of ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor', 'policyRateLimitHits']) {
+    const value = entry[key]
+    const valid = key === 'sustainabilityFactor'
+      ? Number.isFinite(value) && value >= 0 && value <= 1
+      : key === 'policyRateLimitHits'
+        ? Number.isSafeInteger(value) && value >= 0 && value <= 1000
+      : Number.isFinite(value) && value >= 0
+    if (typeof value === 'number' && valid) route[key] = value
+  }
+  for (const key of ['estimated', 'internal', 'unrated']) if (entry[key] === true) route[key] = true
+  if (entry.strategyScored === true) route.strategyScored = true
+  if (['sustainable', 'at-risk', 'unknown'].includes(entry.sustainabilityStatus)) route.sustainabilityStatus = entry.sustainabilityStatus
+  if (Number.isSafeInteger(entry.runwayMs) && entry.runwayMs >= 0) route.runwayMs = entry.runwayMs
+  if (Number.isSafeInteger(entry.quotaResetAt) && entry.quotaResetAt > 0) route.quotaResetAt = entry.quotaResetAt
+  if (typeof entry.quotaWindow === 'string' && entry.quotaWindow.length <= 96) route.quotaWindow = entry.quotaWindow
+  return route
+}
+
+const stable = value => Array.isArray(value) ? value.map(stable) :
+  plain(value) ? Object.fromEntries(Object.keys(value).filter(key => value[key] !== undefined).sort()
+    .map(key => [key, stable(value[key])])) : value
+
 /**
  * Decide whether an action stays inside the infrastructure layer.
  *
@@ -90,7 +114,25 @@ export function planRoutes(policy, options = {}) {
     const key = `${provider}/${model}`
     if (seen.has(key)) return { ok: false, reason: 'duplicate-model' }
     seen.add(key)
-    routes.push({ provider, model })
+    const route = { provider, model }
+    for (const key of ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor', 'policyRateLimitHits']) {
+      const value = entry[key]
+      const valid = key === 'sustainabilityFactor'
+        ? Number.isFinite(value) && value >= 0 && value <= 1
+        : key === 'policyRateLimitHits'
+          ? Number.isSafeInteger(value) && value >= 0 && value <= 1000
+        : Number.isFinite(value) && value >= 0
+      if (typeof value === 'number' && valid) route[key] = value
+    }
+    if (entry.strategyScored === true) route.strategyScored = true
+    for (const key of ['estimated', 'internal', 'unrated']) if (entry[key] === true) route[key] = true
+    if (['sustainable', 'at-risk', 'unknown'].includes(entry.sustainabilityStatus)) {
+      route.sustainabilityStatus = entry.sustainabilityStatus
+    }
+    if (Number.isSafeInteger(entry.runwayMs) && entry.runwayMs >= 0) route.runwayMs = entry.runwayMs
+    if (Number.isSafeInteger(entry.quotaResetAt) && entry.quotaResetAt > 0) route.quotaResetAt = entry.quotaResetAt
+    if (typeof entry.quotaWindow === 'string' && entry.quotaWindow.length <= 96) route.quotaWindow = entry.quotaWindow
+    routes.push(route)
   }
   return { ok: true, routes }
 }
@@ -108,7 +150,7 @@ export function readSnapshot(service) {
   for (const entry of Array.isArray(raw?.routes) ? raw.routes : []) {
     if (!plain(entry)) continue
     if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
-    routes.push({ provider: entry.provider, model: entry.model })
+    routes.push(routeView(entry))
   }
   const models = []
   for (const entry of Array.isArray(raw?.models) ? raw.models : []) {
@@ -130,7 +172,7 @@ export function readSnapshot(service) {
   return { routes, models, defaults }
 }
 
-const sameRoutes = (left, right) => JSON.stringify(left ?? []) === JSON.stringify(right ?? [])
+const sameRoutes = (left, right) => JSON.stringify(stable(left ?? [])) === JSON.stringify(stable(right ?? []))
 
 /**
  * A process-wide single-writer lock. One machine may have one writer at a
@@ -166,7 +208,7 @@ function readConfig(service) {
   for (const entry of Array.isArray(raw.routes) ? raw.routes : []) {
     if (!plain(entry)) continue
     if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
-    routes.push({ provider: entry.provider, model: entry.model })
+    routes.push(routeView(entry))
   }
   const config = { routes }
   if (Number.isSafeInteger(raw.revision)) config.revision = raw.revision

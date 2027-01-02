@@ -104,7 +104,7 @@ export function buildPool(source, options = {}) {
     scored.push({
       id: fact.id, provider, model: fact.id, mult: fact.mult, credits: fact.credits,
       S: fact.S, slug: fact.slug, estimated: fact.estimated, internal: fact.internal,
-      unscoreable: fact.unscoreable, band: bandOf(fact.mult),
+      unscoreable: fact.unscoreable, strategyScored: true, band: bandOf(fact.mult),
       cooldownUntil: Number.isFinite(state.cooldownUntil) ? state.cooldownUntil : undefined,
       recent429, flags, ...parts,
     })
@@ -130,13 +130,13 @@ export function buildPool(source, options = {}) {
   let pool = rankPool(scored)
   const runway = []
   const runwayPolicy = { ...DEFAULT_RUNWAY_POLICY, ...(options.runwayPolicy ?? {}) }
-  if (runwayPolicy.enabled === true) {
+  if (options.runwayByModel !== undefined) {
     const factsByModel = options.runwayByModel ?? {}
     pool = rankPool(pool.map(row => {
       const assessment = assessModelQuotaRunway(factsByModel[row.id], Number.isSafeInteger(options.now) ? options.now : Date.now(),
         { ...DEFAULT_RUNWAY_POLICY, ...runwayPolicy })
       const adjusted = { ...row, sustainabilityStatus: assessment.status }
-      if (assessment.status === 'at-risk' && Number.isFinite(assessment.factor)) {
+      if (runwayPolicy.enabled === true && assessment.status === 'at-risk' && Number.isFinite(assessment.factor)) {
         adjusted.sustainabilityFactor = assessment.factor
         adjusted.K = row.K * assessment.factor
       }
@@ -186,8 +186,11 @@ export function routesOf(pool, limit = 8) {
     model: row.model ?? row.id,
     score: Number.isFinite(row.S) ? row.S : undefined,
     cost: Number.isFinite(row.mult) ? row.mult : undefined,
-    value: Number.isFinite(row.K) ? row.K : undefined,
+    value: Number.isFinite(row.V) ? row.V
+      : (Number.isFinite(row.K) && Number.isFinite(row.R) && row.R > 0 ? row.K / row.R : undefined),
     reliability: Number.isFinite(row.R) ? row.R : undefined,
+    policyRateLimitHits: Number.isSafeInteger(row.recent429) && row.recent429 >= 0 ? row.recent429 : undefined,
+    strategyScored: true,
     ...(row.estimated ? { estimated: true } : {}),
     ...(row.internal ? { internal: true } : {}),
     ...(row.unscoreable ? { unrated: true } : {}),

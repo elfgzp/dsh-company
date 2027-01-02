@@ -271,12 +271,13 @@ test('separate quota pools are not combined; the strictest window determines run
   assert.equal(result.poolId,'hy41-pool')
 })
 
+
 // 自愈：幂等 / 仅变化下发 / 降级不空转 / 审计。
 function fakeService() {
   const state = { cfg: [], rev: 0, runtime: [], audit: [], notices: [] }
   return {
     state,
-    snapshot: () => ({ routes: state.runtime.map(r => ({ provider: r.provider, model: r.model })), models: [], defaults: {} }),
+    snapshot: () => ({ routes: state.runtime.map(r => ({ ...r })), models: [], defaults: {} }),
     readConfig: () => ({ routes: state.cfg.map(r => ({ ...r })), revision: state.rev }),
     writeConfig: async (routes, revision) => {
       if (revision !== state.rev) return { ok: false }
@@ -316,6 +317,9 @@ test('§6 自愈：首次下发 → 同链零写入零审计 → 降级只读建
   assert.equal(second.result, 'unchanged')
   assert.equal(second.changed, false)
   assert.equal(service.state.audit.length, 1)
+  const routes = routesOf(first.built.pool, 8)
+  assert.ok(routes.some(route => Number.isSafeInteger(route.policyRateLimitHits)))
+  assert.deepEqual(service.snapshot().routes, routes)
   const degraded = await healTick({ ...base, lastKey: first.key, options: { quotaAvailable: false, now: base.now } })
   assert.equal(degraded.result, 'degraded-readonly')
   assert.equal(degraded.advisoryOnly, true)
@@ -337,6 +341,37 @@ test('§6 自愈：链被外部改坏时，即便 lastKey 相同也会修复运�
   assert.equal(fixed.result, 'applied')
   assert.equal(fixed.changed, true)
   assert.equal(service.state.runtime.length, 8)
+})
+
+test('§6 自愈：route order unchanged but fresh runway factor changed triggers governed metadata refresh', async () => {
+  const fs = requireFs()
+  if (fs.readFileSync('/tmp/catalog52.jsonl', 'utf8').split('\n').filter(l => l.startsWith('{')).length === 0) return
+  const service = fakeService()
+  const base = tickArgs(service)
+  const first = await healTick(base)
+  const beforeWrites = service.state.runtime.length
+  const beforeFactors = service.state.runtime.map(row => row.sustainabilityFactor ?? null)
+  const beforeRouteKey = chainKey(service.state.runtime.map(row => ({ provider: row.provider, id: row.model })), 1)
+  const now = base.now
+  const resetAt = now + 1_000
+  const window = { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', remaining: 100,
+    reserved: 0, resetAt, sampledAt: now, samples: [
+      { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', resetAt, at: now - 2_000, used: 0 },
+      { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', resetAt, at: now - 1_000, used: 84.21 },
+      { poolId: 'kimi-pool', windowId: 'kimi-month', unit: 'credits', resetAt, at: now, used: 168.42 },
+    ] }
+  const runwayByModel = { 'kimi-k3.2-flash': [window] }
+  const next = { ...base,
+    options: { ...base.options, runwayPolicy: { enabled: true }, runwayByModel },
+    lastKey: first.key }
+  const refreshed = await healTick(next)
+  assert.equal(refreshed.result, 'applied')
+  assert.equal(refreshed.changed, true)
+  assert.equal(service.state.runtime.length, 8)
+  assert.equal(refreshed.routeKey, beforeRouteKey, 'the deployed model order remains the same')
+  assert.notDeepEqual(service.state.runtime.map(row => row.sustainabilityFactor ?? null), beforeFactors)
+  assert.equal(service.state.audit.length, 2)
+  assert.ok(beforeWrites > 0)
 })
 
 test('§6 自愈：单写者锁 + 周期 5h，调度器可停止不泄漏', () => {

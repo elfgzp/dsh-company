@@ -47,9 +47,10 @@ export async function healTick(request = {}) {
     return { ok: false, reason: built.reason, ...record, built }
   }
   const key = chainKey(built.pool, request.policyVersion)
-  const routes = routesOf(built.pool, request.limit ?? MAX_ROUTES)
+  const routes = routesOf(built.pool, Math.min(MAX_ROUTES, request.limit ?? MAX_ROUTES))
   // 实际下发的是链的头部（MAX_ROUTES 条），运行态幂等键按这段算。
   const routeKey = chainKey(routes.map(row => ({ provider: row.provider, id: row.model })), request.policyVersion)
+  const metadataSignature = routeMetadata(routes)
   record.chainKey = key
   record.routeKey = routeKey
   record.poolSize = built.pool.length
@@ -70,7 +71,8 @@ export async function healTick(request = {}) {
   // 幂等以「实际生效的链」为准：lastKey 只作为快速短路，
   // 运行态链不同时仍要走一次受控写入（applyPolicy 内部再做写前读回）。
   const live = readLiveChain(service)
-  if (request.lastKey === key && (live === null || live === routeKey)) {
+  if (request.lastKey === key && live === routeKey &&
+      readLiveMetadata(service) === metadataSignature) {
     record.result = 'unchanged'
     return { ok: true, changed: false, ...record, built }
   }
@@ -99,6 +101,24 @@ function readLiveChain(service) {
   const chain = routes.filter(row => row && typeof row.provider === 'string' && typeof row.model === 'string')
     .map(row => ({ provider: row.provider, id: row.model }))
   return chainKey(chain, 1)
+}
+
+function readLiveMetadata(service) {
+  try {
+    const rows = service?.snapshot?.()?.routes
+    if (!Array.isArray(rows)) return null
+    return routeMetadata(rows)
+  } catch { return null }
+}
+
+function routeMetadata(rows) {
+  return JSON.stringify((Array.isArray(rows) ? rows : []).map(row => ({
+      provider: row.provider, model: row.model, score: row.score, cost: row.cost, value: row.value, policyRateLimitHits: row.policyRateLimitHits,
+      reliability: row.reliability, estimated: row.estimated, internal: row.internal, unrated: row.unrated,
+      strategyScored: row.strategyScored,
+      sustainabilityFactor: row.sustainabilityFactor, sustainabilityStatus: row.sustainabilityStatus,
+      runwayMs: row.runwayMs, quotaResetAt: row.quotaResetAt, quotaWindow: row.quotaWindow,
+    })))
 }
 
 /**

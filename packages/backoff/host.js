@@ -24,6 +24,24 @@ export const SETTINGS_NS = 'dsh-model-round-robin'
 export const AUDIT_PATH = ['state', 'company', 'backoff-audit.jsonl']
 
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const routeMetadataKeys = ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor', 'policyRateLimitHits',
+  'sustainabilityStatus', 'runwayMs', 'quotaResetAt', 'quotaWindow', 'estimated', 'internal', 'unrated', 'strategyScored']
+function storedRoute(entry) {
+  const row = { provider: entry.provider, model: entry.model }
+  for (const key of routeMetadataKeys) {
+    const value = entry[key]
+    if (key === 'sustainabilityStatus' && !['unknown', 'at-risk', 'sustainable'].includes(value)) continue
+    if (key === 'quotaWindow' && (typeof value !== 'string' || value.length > 96)) continue
+    if (['estimated', 'internal', 'unrated', 'strategyScored'].includes(key)) { if (value === true) row[key] = true; continue }
+    const valid = key === 'sustainabilityFactor'
+      ? Number.isFinite(value) && value >= 0 && value <= 1
+      : key === 'policyRateLimitHits'
+        ? Number.isSafeInteger(value) && value >= 0 && value <= 1000
+      : Number.isFinite(value) && value >= 0
+    if (value !== undefined && typeof value === 'number' && valid) row[key] = value
+  }
+  return row
+}
 
 function dshHome(ctx) {
   try {
@@ -123,7 +141,7 @@ export function createBackoffService(ctx, options = {}) {
     const routes = Array.isArray(section.routes) ? section.routes : []
     const config = { routes: routes
       .filter(entry => entry !== null && typeof entry === 'object')
-      .map(entry => ({ provider: entry.provider, model: entry.model })) }
+      .map(storedRoute) }
     const revision = form.revision ?? value.revision
     if (Number.isSafeInteger(revision)) config.revision = revision
     return config
@@ -132,7 +150,7 @@ export function createBackoffService(ctx, options = {}) {
     const service = settings()
     if (service === undefined || typeof service.update !== 'function') return { ok: false, reason: 'settings-unavailable' }
     try {
-      await service.update(SETTINGS_NS, { routes: routes.map(entry => ({ ...entry })) }, revision)
+      await service.update(SETTINGS_NS, { routes: routes.map(storedRoute) }, revision)
       return { ok: true }
     } catch { return { ok: false, reason: 'settings-rejected' } }
   }
