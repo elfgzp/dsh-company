@@ -6,8 +6,8 @@
 
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { routesOf } from './lib/pool-builder.js'
-import { healTick, HEAL_INTERVAL_MS, chainKey } from './lib/heal-scheduler.js'
+import { buildPool, routesOf } from './lib/pool-builder.js'
+import { HEAL_INTERVAL_MS, chainKey } from './lib/heal-scheduler.js'
 import { writeAudit } from './host.js'
 
 /** 默认 5 小时；可由 options 覆盖便于测试。 */
@@ -108,12 +108,48 @@ export function mountSelfHeal(ctx, service, options = {}) {
   const setTimer = options.setTimeoutFn ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = options.clearTimeoutFn ?? (id => clearTimeout(id))
   const audit = record => writeAudit(ctx, record)
+  // facade 的 setRoutes 内部已经走 applyPolicy（单写者锁、写前读回、
+  // 写后核对、回滚、审计）。不能让 healTick 再调一次 applyPolicy，
+  // 否则同一把 sharedLock 重入会死锁。这里自己做降级判定与幂等键，
+  // 写入统一交给 facade 的受控通道。
+  const isFacade = typeof service?.setRoutes === 'function' && typeof service?.catalog === 'function'
   const tick = async () => {
     if (stopped) return
     try {
       const base = selfHealRequest({ home, paths, now: options.now?.() ?? Date.now(), quotaAvailable: options.quotaAvailable })
-      const result = await healTick({ ...base, service, lastKey, audit })
+      let result
+      if (isFacade) {
+        const built = buildPool(base.source, base.options)
+        if (!built.ok || built.degraded) {
+          result = { ok: true, changed: false, result: built.degraded ? 'degraded-readonly' : 'pool-unavailable',
+            declaration: built.declaration ?? null, advisoryOnly: true, built,
+            advice: built.advice?.map(row => row.id) ?? [] }
+        } else {
+          const routes = routesOf(built.pool, 8)
+          const key = chainKey(routes.map(row => ({ provider: row.provider, id: row.model })), 1)
+          const live = (() => {
+            let raw
+            try { raw = service.snapshot?.() } catch { return null }
+            const list = Array.isArray(raw?.routes) ? raw.routes : []
+            return chainKey(list.filter(r => r && typeof r.provider === 'string' && typeof r.model === 'string')
+              .map(r => ({ provider: r.provider, id: r.model })), 1)
+          })()
+          if (lastKey === key && (live === null || live === key)) {
+            result = { ok: true, changed: false, result: 'unchanged', built, key }
+          } else {
+            const outcome = await service.setRoutes({ provider: built.provider, models: routes.map(r => r.model) },
+              { actor: base.actor, reason: base.reason })
+            result = { ok: outcome.ok, changed: outcome.changed === true,
+              result: outcome.ok ? (outcome.changed ? 'applied' : 'unchanged') : outcome.reason, outcome, built, key }
+          }
+        }
+      } else {
+        // 注入式 target（测试/独立调度器）：保留 healTick 的完整语义。
+        const { healTick } = await import('./lib/heal-scheduler.js')
+        result = await healTick({ ...base, service, lastKey, audit })
+      }
       if (result?.key) lastKey = result.key
+      base.notify?.(result)
     } catch { /* 单次失败不终止循环，下次同频重试 */ }
     if (!stopped) timer = setTimer(tick, intervalMs)
   }

@@ -100,3 +100,31 @@ test('degraded mode never writes through the self-heal loop', async () => {
   assert.ok(!existsSync(auditPath) || readFileSync(auditPath, 'utf8').trim() === '')
   dispose()
 })
+
+// 宿主接线必须把 createBackoffService 的 facade 适配成 healTick 需要的 target。
+test('mountSelfHeal drives the real backoff service facade, not a raw object', async () => {
+  const root = home()
+  writeFileSync(join(root, ...DEFAULT_SOURCES.quota), JSON.stringify({ available: true }))
+  writeFileSync(join(root, 'state', 'company', 'backoff-writers.json'), JSON.stringify(['local_ai_16570']))
+  const ex = executor()
+  const ctx = { get: k => k === 'ModelRoundRobinService' ? ex : k === 'dshHomePath' ? () => root : undefined,
+    dshHomePath: () => root }
+  const chain = ['hy4std', 'hy4.1-flash', 'kimi-k3.2-flash', 'glm-5.3-flash-ioa',
+    'gpt-6-luna', 'deepseek-v4.1-flash-ioa', 'mimo-v2.6-pro', 'glm-5.3-flashx-ioa']
+  writeFileSync(join(root, ...DEFAULT_SOURCES.pool), JSON.stringify({ routes: chain.map(model => ({ provider, model })) }))
+  const { createBackoffService } = await import('../packages/backoff/host.js')
+  const facade = createBackoffService(ctx)
+  const scheduled = []
+  const dispose = mountSelfHeal(ctx, facade, {
+    intervalMs: 5000, home: root,
+    setTimeoutFn: (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length },
+    clearTimeoutFn: () => {},
+  })
+  await scheduled[0].fn()
+  assert.equal(ex.state.runtime.length, 3, 'the facade must receive the chain through applyPolicy')
+  assert.equal(ex.state.runtime[0].model, 'hy4std')
+  await scheduled[1].fn()
+  assert.equal(ex.state.runtime.length, 3, 'same chain must stay idempotent')
+  assert.equal(scheduled.length >= 2, true)
+  dispose()
+})
