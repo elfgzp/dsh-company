@@ -104,7 +104,7 @@ export function buildPool(source, options = {}) {
     scored.push({
       id: fact.id, provider, model: fact.id, mult: fact.mult, credits: fact.credits,
       S: fact.S, slug: fact.slug, estimated: fact.estimated, internal: fact.internal,
-      unscoreable: fact.unscoreable, band: bandOf(fact.mult),
+      unscoreable: fact.unscoreable, strategyScored: true, band: bandOf(fact.mult),
       cooldownUntil: Number.isFinite(state.cooldownUntil) ? state.cooldownUntil : undefined,
       recent429, flags, ...parts,
     })

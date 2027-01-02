@@ -144,6 +144,7 @@ export function mountSelfHeal(ctx, service, options = {}) {
           const routes = routesOf(built.pool, 8)
           const metadataOf = list => JSON.stringify(list.map(route => ({
             model: route.model, score: route.score, cost: route.cost, value: route.value, reliability: route.reliability,
+            strategyScored: route.strategyScored,
             sustainabilityFactor: route.sustainabilityFactor,
             sustainabilityStatus: route.sustainabilityStatus, runwayMs: route.runwayMs,
             quotaResetAt: route.quotaResetAt, quotaWindow: route.quotaWindow,

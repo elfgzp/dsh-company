@@ -25,14 +25,14 @@ export const AUDIT_PATH = ['state', 'company', 'backoff-audit.jsonl']
 
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const routeMetadataKeys = ['score', 'cost', 'value', 'reliability', 'sustainabilityFactor',
-  'sustainabilityStatus', 'runwayMs', 'quotaResetAt', 'quotaWindow', 'estimated', 'internal', 'unrated']
+  'sustainabilityStatus', 'runwayMs', 'quotaResetAt', 'quotaWindow', 'estimated', 'internal', 'unrated', 'strategyScored']
 function storedRoute(entry) {
   const row = { provider: entry.provider, model: entry.model }
   for (const key of routeMetadataKeys) {
     const value = entry[key]
     if (key === 'sustainabilityStatus' && !['unknown', 'at-risk', 'sustainable'].includes(value)) continue
     if (key === 'quotaWindow' && (typeof value !== 'string' || value.length > 96)) continue
-    if (['estimated', 'internal', 'unrated'].includes(key)) { if (value === true) row[key] = true; continue }
+    if (['estimated', 'internal', 'unrated', 'strategyScored'].includes(key)) { if (value === true) row[key] = true; continue }
     const valid = key === 'sustainabilityFactor'
       ? Number.isFinite(value) && value >= 0 && value <= 1
       : Number.isFinite(value) && value >= 0

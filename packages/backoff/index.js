@@ -45,6 +45,7 @@ function routeView(entry) {
     if (typeof value === 'number' && valid) route[key] = value
   }
   for (const key of ['estimated', 'internal', 'unrated']) if (entry[key] === true) route[key] = true
+  if (entry.strategyScored === true) route.strategyScored = true
   if (['sustainable', 'at-risk', 'unknown'].includes(entry.sustainabilityStatus)) route.sustainabilityStatus = entry.sustainabilityStatus
   if (Number.isSafeInteger(entry.runwayMs) && entry.runwayMs >= 0) route.runwayMs = entry.runwayMs
   if (Number.isSafeInteger(entry.quotaResetAt) && entry.quotaResetAt > 0) route.quotaResetAt = entry.quotaResetAt
@@ -119,6 +120,7 @@ export function planRoutes(policy, options = {}) {
         : Number.isFinite(value) && value >= 0
       if (typeof value === 'number' && valid) route[key] = value
     }
+    if (entry.strategyScored === true) route.strategyScored = true
     for (const key of ['estimated', 'internal', 'unrated']) if (entry[key] === true) route[key] = true
     if (['sustainable', 'at-risk', 'unknown'].includes(entry.sustainabilityStatus)) {
       route.sustainabilityStatus = entry.sustainabilityStatus
