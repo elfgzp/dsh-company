@@ -39,7 +39,9 @@
     "./backoff/model-alias": "./packages/backoff/lib/model-alias.js",
     "./backoff/catalog-source": "./packages/backoff/lib/catalog-source.js",
     "./backoff/pool-builder": "./packages/backoff/lib/pool-builder.js",
-    "./backoff/heal-scheduler": "./packages/backoff/lib/heal-scheduler.js"
+    "./backoff/heal-scheduler": "./packages/backoff/lib/heal-scheduler.js",
+    "./backoff/quota-runway": "./packages/backoff/lib/quota-runway.js",
+    "./backoff/self-heal": "./packages/backoff/self-heal.js"
   },
   "files": [
     "index.js",
@@ -74,7 +76,8 @@
     "packages/projects/index.js",
     "packages/projects/registry.js",
     "packages/sessions/index.js",
-    "packages/backoff/lib/*.js"
+    "packages/backoff/lib/*.js",
+    "packages/backoff/self-heal.js"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

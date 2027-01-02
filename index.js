@@ -9,6 +9,7 @@ import { inspectHopper } from './packages/hopper/index.js'
 import { openInbox } from './packages/events/index.js'
 import { backoffRoute, boardRoute, createWorkspace } from './packages/host/index.js'
 import { createBackoffService, registerBackoffTools } from './packages/backoff/host.js'
+import { mountSelfHeal } from './packages/backoff/self-heal.js'
 import { renderBoard } from './packages/board/index.js'
 import { plan } from './packages/planner/index.js'
 import { quoteRoutes } from './packages/budget/index.js'
@@ -98,4 +99,11 @@ export function apply(ctx) {
   // 到带 tools 的 ctx 再注册，避免老宿主报 "cannot get property tools without inject"。
   ctx.effect(() => ctx.inject(['tools'], child => registerBackoffTools(child, backoff)),
     'company: backoff tools')
+  // 预算部持续自愈：5h 同频重算，仅链变化才经受控通道下发；降级不空转。
+  // 只有在宿主能给出 DSH home（即真实本机数据可读）时才挂循环，
+  // 避免测试/无宿主上下文里留下真实定时器。
+  const selfHealHome = (() => { try { return ctx?.get?.('dshHomePath')?.() } catch { return undefined } })()
+  if (typeof selfHealHome === 'string' && selfHealHome.length > 0) {
+    ctx.effect(() => mountSelfHeal(ctx, backoff, { home: selfHealHome }), 'company: backoff self-heal')
+  }
 }
